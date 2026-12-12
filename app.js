@@ -19,6 +19,8 @@ const I = {
   cal: svg('<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/>', 2.2),
   check: svg('<path d="M5 12l5 5 9-10"/>', 2.8),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+  flag: svg('<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>', 2.2),
+  xfill: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="var(--bg)" stroke-width="2.2" stroke-linecap="round"/></svg>',
   play: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>',
   pause: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M7 5h3v14H7zM14 5h3v14h-3z" fill="currentColor"/></svg>',
 };
@@ -53,7 +55,18 @@ function applyStatic() {
   document.querySelectorAll('[data-days]').forEach((el) => (el.textContent = t('days', { n: el.dataset.days })));
   document.querySelectorAll('.seg[data-key] button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === String(S[b.parentElement.dataset.key]))));
   $('#today-label').textContent = new Intl.DateTimeFormat(locale(), { weekday: 'long', day: 'numeric', month: 'short' }).format(new Date());
+  syncBars();
 }
+
+// Android colours its status bar from theme-color: keep it equal to whatever screen is on top.
+function syncBars() {
+  const top = [screens.editor, screens.settings].find((el) => !el.hidden) || $('#list');
+  $('meta[name=theme-color]').content = getComputedStyle(top).backgroundColor;
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyStatic);
+
+const PRIO = ['', 'low', 'medium', 'high'];
+const prioMarks = (p) => (p ? `<span class="prio p${p}" aria-label="${esc(t(PRIO[p]))}">${'!'.repeat(p)}</span>` : '');
 
 /* ---------- data ---------- */
 let items = [];
@@ -75,6 +88,13 @@ async function purge() {
 let tab = 'up';
 const listEl = $('#items');
 const searchEl = $('#search');
+const words = () => searchEl.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+const escRe = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function highlight(text) {
+  const ws = words();
+  if (!ws.length) return esc(text);
+  return text.split(new RegExp(`(${ws.map(escRe).join('|')})`, 'gi')).map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join('');
+}
 
 function rowHtml(r) {
   const td = today();
@@ -89,7 +109,7 @@ function rowHtml(r) {
   return `<div class="row-wrap${r.doneAt ? ' done' : ''}" data-id="${esc(r.id)}">
 <div class="swipe-bg" aria-hidden="true"><span class="act-del">${I.trash}${esc(t('delete'))}</span><span class="act-done">${I.check}${esc(action)}</span></div>
 <div class="row"><button class="check${r.doneAt ? ' on' : ''}" aria-label="${esc(t(r.doneAt ? 'restore' : 'markDone'))}"><span>${r.doneAt ? I.check : ''}</span></button>
-<div class="body"><p class="title">${esc(r.text.trim() || t('voiceNote'))}</p><p class="meta">${meta.join('')}</p></div></div></div>`;
+<div class="body"><p class="title">${prioMarks(r.priority)}${highlight(r.text.trim() || t('voiceNote'))}</p><p class="meta">${meta.join('')}</p></div></div></div>`;
 }
 
 const section = (title, cls, list) =>
@@ -108,23 +128,32 @@ function backupNudge() {
   return `<div class="card nudge"><p>${esc(t('nudge', { d: last ? new Date(last).toLocaleDateString(locale()) : t('never') }))}</p><button class="primary" data-act="backup">${esc(t('backupNow'))}</button></div>`;
 }
 
+const upGroups = (list) => groupUpcoming(list, today()).map((g) => section(groupTitle(g.key), g.key === 'overdue' ? 'overdue' : '', g.items)).join('');
+
 function render() {
-  const q = searchEl.value.trim().toLowerCase();
-  const match = (r) => !q || r.text.toLowerCase().includes(q);
+  const ws = words();
+  const match = (r) => ws.every((w) => r.text.toLowerCase().includes(w));
   const up = items.filter((r) => !r.doneAt);
-  const done = items.filter((r) => r.doneAt);
-  $('#tab-up').textContent = `${t('upcoming')} · ${up.length}`;
-  $('#tab-done').textContent = `${t('done')} · ${done.length}`;
-  $('#tab-up').setAttribute('aria-pressed', String(tab === 'up'));
-  $('#tab-done').setAttribute('aria-pressed', String(tab === 'done'));
+  const done = items.filter((r) => r.doneAt).sort((a, b) => b.doneAt - a.doneAt);
+  $('#count-up').textContent = up.length || '';
+  $('#count-done').textContent = done.length || '';
+  $('#tab-up').setAttribute('aria-selected', String(tab === 'up'));
+  $('#tab-done').setAttribute('aria-selected', String(tab === 'done'));
+  $('#tabs').dataset.tab = tab;
+  $('#search-clear').hidden = !ws.length;
+  $('#list').classList.toggle('searching', ws.length > 0);
   let html = '';
-  if (tab === 'up') {
-    html = groupUpcoming(up.filter(match), today()).map((g) => section(groupTitle(g.key), g.key === 'overdue' ? 'overdue' : '', g.items)).join('');
-  } else {
-    const list = done.filter(match).sort((a, b) => b.doneAt - a.doneAt);
-    if (list.length) html = `<p class="hint">${esc(S.keep ? t('keptFor', { n: S.keep }) : t('keptForever'))}</p>${section(null, '', list)}`;
+  if (ws.length) { // search covers both tabs
+    const u = up.filter(match), d = done.filter(match);
+    $('#results').textContent = t('results', { n: u.length + d.length });
+    html = upGroups(u) + (d.length ? section(t('done'), '', d) : '');
+  } else if (tab === 'up') {
+    html = upGroups(up);
+  } else if (done.length) {
+    html = `<p class="hint">${esc(S.keep ? t('keptFor', { n: S.keep }) : t('keptForever'))}</p>${section(null, '', done)}`;
   }
-  listEl.innerHTML = (q ? '' : backupNudge()) + (html || `<p class="empty">${esc(t(q ? 'noMatches' : tab === 'up' ? 'emptyUp' : 'emptyDone'))}</p>`);
+  $('#results').hidden = !ws.length;
+  listEl.innerHTML = (ws.length ? '' : backupNudge()) + (html || `<p class="empty">${esc(t(ws.length ? 'noMatches' : tab === 'up' ? 'emptyUp' : 'emptyDone'))}</p>`);
 }
 
 async function toggleDone(id) {
@@ -205,12 +234,10 @@ listEl.addEventListener('click', (e) => {
 
 $('#tab-up').onclick = () => { tab = 'up'; render(); };
 $('#tab-done').onclick = () => { tab = 'done'; render(); };
-$('#btn-search').onclick = () => {
-  searchEl.hidden = !searchEl.hidden;
-  if (searchEl.hidden) searchEl.value = ''; else searchEl.focus();
-  render();
-};
 searchEl.addEventListener('input', render);
+searchEl.addEventListener('keydown', (e) => e.key === 'Enter' && searchEl.blur()); // "Search" key just closes the keyboard
+$('#search-clear').onclick = () => { searchEl.value = ''; render(); searchEl.focus(); };
+$('#search-cancel').onclick = () => { searchEl.value = ''; searchEl.blur(); render(); };
 $('#btn-new').onclick = () => openEditor(null);
 $('#btn-quick-voice').onclick = () => { openEditor(null); startRecording(); };
 $('#btn-settings').onclick = () => { updateSettingsInfo(); openScreen('settings'); };
@@ -220,11 +247,13 @@ const screens = { editor: $('#editor'), settings: $('#settings') };
 function openScreen(name) {
   screens[name].hidden = false;
   history.pushState({ screen: name }, '');
+  syncBars();
 }
 addEventListener('popstate', async () => {
   $('#sheet-root').innerHTML = '';
   if (!screens.editor.hidden && !(await closeEditor())) return;
   screens.settings.hidden = true;
+  syncBars();
   render();
 });
 
@@ -233,7 +262,7 @@ let ed = null;
 const edText = $('#ed-text');
 
 function openEditor(r) {
-  ed = r ? structuredClone(r) : { id: uuid(), text: '', date: today(), time: null, repeat: 'none', audio: [], createdAt: Date.now(), doneAt: null };
+  ed = r ? structuredClone(r) : { id: uuid(), text: '', date: today(), time: null, repeat: 'none', priority: 0, audio: [], createdAt: Date.now(), doneAt: null };
   edText.value = ed.text;
   setStatus(null);
   renderEditor();
@@ -250,6 +279,9 @@ function renderEditor() {
   $('#ed-time-clear').hidden = !ed.time;
   $('#ed-repeat-label').textContent = ed.repeat === 'none' ? '' : t(ed.repeat);
   $('#ed-repeat').classList.toggle('on', ed.repeat !== 'none');
+  const p = ed.priority || 0;
+  $('#ed-prio-label').textContent = p ? t(PRIO[p]) : '';
+  $('#ed-prio').className = `chip${p ? ` prio-chip p${p}` : ''}`;
 }
 
 const bars = (id) => Array.from({ length: 32 }, (_, i) => `<i style="height:${6 + ((id.charCodeAt(i % id.length) * (i + 7)) % 20)}px"></i>`).join('');
@@ -293,6 +325,13 @@ $('#ed-date2').onclick = pickDate;
 $('#ed-repeat').onclick = async () => {
   const v = await sheet({ options: ['none', 'daily', 'weekly', 'monthly'].map((k) => ({ label: t(k), value: k, hint: ed.repeat === k ? '✓' : '' })) });
   if (v) { ed.repeat = v; renderEditor(); }
+};
+
+$('#ed-prio').onclick = async () => {
+  const flag = I.flag;
+  const v = await sheet({ options: [3, 2, 1, 0].map((p) => ({
+    label: t(p ? PRIO[p] : 'noPriority'), value: String(p), icon: `<i class="prio-ic p${p}">${flag}</i>`, hint: (ed.priority || 0) === p ? '✓' : '' })) });
+  if (v !== null) { ed.priority = Number(v); renderEditor(); }
 };
 
 async function pickDate() {
@@ -401,10 +440,23 @@ $('#ed-audio').addEventListener('click', async (e) => {
     }
     return;
   }
+  const bar = e.target.closest('.bars');
+  if (bar) { // tap on the waveform: jump there (and play)
+    if (player?.el !== el) startPlayer(a, el);
+    const rect = bar.getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const dur = isFinite(player.audio.duration) ? player.audio.duration : a.duration;
+    player.audio.currentTime = frac * dur;
+    return;
+  }
   if (!e.target.closest('.play')) return;
   const same = player?.el === el;
   stopPlayer();
-  if (same) return;
+  if (!same) startPlayer(a, el);
+});
+
+function startPlayer(a, el) {
+  stopPlayer();
   const audio = new Audio(URL.createObjectURL(new Blob([a.data], { type: a.mime })));
   player = { audio, el };
   el.querySelector('.play').innerHTML = I.pause;
@@ -414,8 +466,8 @@ $('#ed-audio').addEventListener('click', async (e) => {
     bs.forEach((b, i) => b.classList.toggle('past', i / bs.length < p));
   };
   audio.onended = stopPlayer;
-  audio.play();
-});
+  audio.play().catch((err) => err.name !== 'AbortError' && player?.audio === audio && stopPlayer()); // unplayable file: reset the button
+}
 
 /* ---------- settings ---------- */
 $('#st-back').onclick = () => history.back();
@@ -481,6 +533,7 @@ async function importBackup(file) {
     list = data.items.filter(validItem).map((r) => ({
       id: r.id, text: r.text, date: r.date, time: /^\d{2}:\d{2}$/.test(r.time) ? r.time : null,
       repeat: ['daily', 'weekly', 'monthly'].includes(r.repeat) ? r.repeat : 'none',
+      priority: [1, 2, 3].includes(r.priority) ? r.priority : 0,
       createdAt: Number(r.createdAt) || Date.now(), doneAt: Number(r.doneAt) || null,
       audio: (r.audio || []).map((a) => ({ id: String(a.id), mime: String(a.mime), duration: Number(a.duration) || 0, data: fromB64(a.data) })),
     }));
@@ -502,7 +555,7 @@ function sheet({ title, message, options }) {
 ${title ? `<h2>${esc(title)}</h2>` : ''}${message ? `<p>${esc(message)}</p>` : ''}
 ${options.map((o, i) => (o.input
     ? `<label class="opt">${esc(o.label)}<input type="${o.input}" value="${esc(o.value || '')}" aria-label="${esc(o.label)}"></label>`
-    : `<button class="opt ${o.kind || ''}" data-i="${i}">${esc(o.label)}${o.hint ? `<span>${esc(o.hint)}</span>` : ''}</button>`)).join('')}
+    : `<button class="opt ${o.kind || ''}" data-i="${i}"><b>${o.icon || ''}${esc(o.label)}</b>${o.hint ? `<span>${esc(o.hint)}</span>` : ''}</button>`)).join('')}
 <button class="opt cancel" data-i="-1">${esc(t('cancel'))}</button></div>`;
     const done = (v) => { root.innerHTML = ''; root.onclick = root.onchange = null; resolve(v); };
     root.onclick = (e) => {
@@ -532,6 +585,19 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { applyStatic(); render(); }
 });
 
+// Keyboard: keep the editor inside the visible area (iOS pans the page instead of resizing it)
+// and compact its toolbar while the keyboard is up.
+const vv = window.visualViewport;
+let fullH = 0;
+function fitViewport() {
+  fullH = Math.max(fullH, vv.height);
+  const root = document.documentElement.style;
+  root.setProperty('--vvh', `${vv.height}px`);
+  root.setProperty('--vvt', `${vv.offsetTop}px`);
+  document.documentElement.classList.toggle('kb', vv.height < fullH - 120);
+}
+if (vv) { vv.addEventListener('resize', fitViewport); vv.addEventListener('scroll', fitViewport); fitViewport(); }
+
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = I[el.dataset.icon]));
 applyStatic();
 items = await db.all();
@@ -539,4 +605,9 @@ await purge();
 render();
 navigator.storage?.persist?.();
 // Not on localhost: a cache-first worker would serve stale files while developing.
-if ('serviceWorker' in navigator && location.hostname !== 'localhost') navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && location.hostname !== 'localhost') {
+  const updating = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js');
+  // A new version took over: reload to use it, unless a note is open.
+  navigator.serviceWorker.addEventListener('controllerchange', () => updating && !ed && location.reload());
+}

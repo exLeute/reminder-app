@@ -1,10 +1,21 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="google" content="notranslate">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F2F2F7">
+<script>
+  // Before first paint: apply the saved theme and colour the status bar, so nothing flashes.
+  (function () {
+    var th = 'system';
+    try { th = JSON.parse(localStorage.getItem('settings') || '{}').theme || th; } catch (e) {}
+    var dark = th === 'dark' || (th === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+    if (th !== 'system') document.documentElement.dataset.theme = th;
+    document.querySelector('meta[name=theme-color]').content = dark ? '#000000' : '#F2F2F7';
+  })();
+</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -22,17 +33,23 @@
 <main id="list" class="screen">
   <header class="top">
     <p class="eyebrow" id="today-label"></p>
-    <div class="icons">
-      <button class="round" id="btn-search" data-icon="search" data-i18n-aria="search"></button>
-      <button class="round" id="btn-settings" data-icon="settings" data-i18n-aria="settings"></button>
-    </div>
+    <button class="round" id="btn-settings" data-icon="settings" data-i18n-aria="settings"></button>
   </header>
   <h1 data-i18n="title"></h1>
-  <input class="search" id="search" type="search" data-i18n-ph="searchPh" data-i18n-aria="search" hidden>
-  <div class="seg">
-    <button id="tab-up" aria-pressed="true"></button>
-    <button id="tab-done" aria-pressed="false"></button>
+  <div class="searchrow">
+    <label class="searchbar">
+      <span data-icon="search"></span>
+      <input id="search" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" data-i18n-ph="searchPh" data-i18n-aria="search">
+      <button type="button" class="clear" id="search-clear" data-icon="xfill" data-i18n-aria="clearSearch" hidden></button>
+    </label>
+    <button type="button" class="cancel-search" id="search-cancel" data-i18n="cancel"></button>
   </div>
+  <div class="tabs" id="tabs" role="tablist">
+    <button role="tab" id="tab-up" aria-selected="true"><span data-i18n="upcoming"></span><span class="count" id="count-up"></span></button>
+    <button role="tab" id="tab-done" aria-selected="false"><span data-i18n="done"></span><span class="count" id="count-done"></span></button>
+    <span class="ink" aria-hidden="true"></span>
+  </div>
+  <p class="results" id="results" hidden></p>
   <div id="items"></div>
   <div class="fabs">
     <button class="fab-mic" id="btn-quick-voice" data-icon="mic" data-i18n-aria="quickVoice"></button>
@@ -50,8 +67,9 @@
     <label class="chip" id="ed-time-chip"><span data-icon="clock"></span><span id="ed-time-label"></span><input type="time" id="ed-time" data-i18n-aria="addTime"></label>
     <button class="chip" id="ed-time-clear" data-icon="x" data-i18n-aria="clearTime" hidden></button>
     <button class="chip" id="ed-repeat" data-i18n-aria="repeat"><span data-icon="repeat"></span><span id="ed-repeat-label"></span></button>
+    <button class="chip" id="ed-prio" data-i18n-aria="priority"><span data-icon="flag"></span><span id="ed-prio-label"></span></button>
   </div>
-  <textarea class="text" id="ed-text" data-i18n-ph="placeholder" data-i18n-aria="text"></textarea>
+  <textarea class="text" id="ed-text" autocapitalize="sentences" data-i18n-ph="placeholder" data-i18n-aria="text"></textarea>
   <div id="ed-audio"></div>
   <p class="status" id="ed-status" aria-live="polite" hidden></p>
   <footer class="dock">

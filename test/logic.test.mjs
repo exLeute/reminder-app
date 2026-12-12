@@ -16,6 +16,8 @@ const r = (id, date, time = null) => ({ id, date, time, createdAt: id });
 const g = groupUpcoming([r(1, '2026-12-20'), r(2, '2026-12-12'), r(3, '2026-12-12', '09:00'), r(4, '2026-12-10'), r(5, '2026-12-13')], '2026-12-12');
 assert.deepEqual(g.map((x) => x.key), ['overdue', 'today', 'tomorrow', '2026-12-20']);
 assert.deepEqual(g[1].items.map((x) => x.id), [3, 2]); // timed before "any time"
+const p = (id, priority) => ({ ...r(id, '2026-12-12'), priority });
+assert.deepEqual(groupUpcoming([p(1, 0), p(2, 3), p(3, 1)], '2026-12-12')[0].items.map((x) => x.id), [2, 3, 1]); // high first
 
 const now = Date.UTC(2026, 11, 12);
 const done = [{ doneAt: now - 31 * 864e5 }, { doneAt: now - 5 * 864e5 }, { doneAt: null }];

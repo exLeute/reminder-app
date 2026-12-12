@@ -17,6 +17,7 @@ export function nextOccurrence(iso, repeat, notBefore = '') {
   return next;
 }
 
+// shortcut: monthly from the 31st clamps once and then stays on the 28th/30th; keep the original day if that matters.
 function step(iso, repeat) {
   if (repeat === 'daily') return addDays(iso, 1);
   if (repeat === 'weekly') return addDays(iso, 7);
@@ -28,8 +29,8 @@ function step(iso, repeat) {
   return null;
 }
 
-// Timed reminders first within a day, untimed ("any time") after them.
-export const sortKey = (r) => `${r.date}T${r.time || '99:99'}|${r.createdAt}`;
+// Within a day: by time, untimed ("any time") last; same time -> higher priority (0-3) first.
+export const sortKey = (r) => `${r.date}T${r.time || '99:99'}|${3 - (r.priority || 0)}|${r.createdAt}`;
 
 export function bucket(r, today) {
   if (r.date < today) return 'overdue';
