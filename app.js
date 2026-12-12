@@ -607,7 +607,9 @@ navigator.storage?.persist?.();
 // Not on localhost: a cache-first worker would serve stale files while developing.
 if ('serviceWorker' in navigator && location.hostname !== 'localhost') {
   const updating = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js');
+  const reg = navigator.serviceWorker.register('sw.js');
+  // Android resumes the app without reloading it, so check for a new version each time it comes back.
+  document.addEventListener('visibilitychange', () => !document.hidden && reg.then((r) => r.update()).catch(() => {}));
   // A new version took over: reload to use it, unless a note is open.
   navigator.serviceWorker.addEventListener('controllerchange', () => updating && !ed && location.reload());
 }
