@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Reminders">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<title>Reminders</title>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+
+<main id="list" class="screen">
+  <header class="top">
+    <p class="eyebrow" id="today-label"></p>
+    <div class="icons">
+      <button class="round" id="btn-search" data-icon="search" data-i18n-aria="search"></button>
+      <button class="round" id="btn-settings" data-icon="settings" data-i18n-aria="settings"></button>
+    </div>
+  </header>
+  <h1 data-i18n="title"></h1>
+  <input class="search" id="search" type="search" data-i18n-ph="searchPh" data-i18n-aria="search" hidden>
+  <div class="seg">
+    <button id="tab-up" aria-pressed="true"></button>
+    <button id="tab-done" aria-pressed="false"></button>
+  </div>
+  <div id="items"></div>
+  <div class="fabs">
+    <button class="fab-mic" id="btn-quick-voice" data-icon="mic" data-i18n-aria="quickVoice"></button>
+    <button class="fab" id="btn-new" data-icon="plus" data-i18n-aria="newReminder"></button>
+  </div>
+</main>
+
+<section id="editor" class="screen editor" hidden>
+  <header class="bar">
+    <button class="round" id="ed-back" data-icon="back" data-i18n-aria="back"></button>
+    <button class="primary" id="ed-save" data-i18n="save"></button>
+  </header>
+  <div class="chips">
+    <button class="chip on" id="ed-date"><span data-icon="cal"></span><span id="ed-date-label"></span></button>
+    <label class="chip" id="ed-time-chip"><span data-icon="clock"></span><span id="ed-time-label"></span><input type="time" id="ed-time" data-i18n-aria="addTime"></label>
+    <button class="chip" id="ed-time-clear" data-icon="x" data-i18n-aria="clearTime" hidden></button>
+    <button class="chip" id="ed-repeat" data-i18n-aria="repeat"><span data-icon="repeat"></span><span id="ed-repeat-label"></span></button>
+  </div>
+  <textarea class="text" id="ed-text" data-i18n-ph="placeholder" data-i18n-aria="text"></textarea>
+  <div id="ed-audio"></div>
+  <p class="status" id="ed-status" aria-live="polite" hidden></p>
+  <footer class="dock">
+    <button class="tool" id="ed-dictate"><span data-icon="mic"></span><span data-i18n="dictate"></span></button>
+    <button class="rec" id="ed-record" data-i18n-aria="record"><span></span></button>
+    <button class="tool" id="ed-date2"><span data-icon="cal"></span><span data-i18n="date"></span></button>
+  </footer>
+</section>
+
+<section id="settings" class="screen settings" hidden>
+  <header class="bar">
+    <button class="round" id="st-back" data-icon="back" data-i18n-aria="back"></button>
+    <h2 data-i18n="settings"></h2>
+    <span class="spacer"></span>
+  </header>
+  <h3 data-i18n="appearance"></h3>
+  <div class="seg" data-key="theme">
+    <button data-v="system" data-i18n="system"></button><button data-v="light" data-i18n="light"></button><button data-v="dark" data-i18n="dark"></button>
+  </div>
+  <h3 data-i18n="language"></h3>
+  <div class="seg" data-key="lang">
+    <button data-v="en">English</button><button data-v="uk">Українська</button>
+  </div>
+  <h3 data-i18n="dictLang"></h3>
+  <div class="seg" data-key="dict">
+    <button data-v="en-US">English</button><button data-v="uk-UA">Українська</button>
+  </div>
+  <h3 data-i18n="keepDone"></h3>
+  <div class="seg" data-key="keep">
+    <button data-v="7" data-days="7"></button><button data-v="30" data-days="30"></button><button data-v="90" data-days="90"></button><button data-v="0" data-i18n="forever"></button>
+  </div>
+  <h3 data-i18n="backup"></h3>
+  <div class="card list">
+    <button class="item" id="st-export"><span data-i18n="export"></span><span class="sub" id="st-last"></span></button>
+    <label class="item"><span data-i18n="import"></span><input type="file" id="st-import" accept="application/json,.json" hidden></label>
+    <div class="item"><span data-i18n="storage"></span><span class="sub" id="st-storage"></span></div>
+  </div>
+  <p class="foot"><span data-i18n="backupHint"></span><br><span id="st-count"></span></p>
+</section>
+
+<div id="sheet-root"></div>
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>
