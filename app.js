@@ -1,4 +1,4 @@
-import { isoDate, parseIso, addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, bucket, between, placeOrder, addMissingOrders, peaksOf } from './logic.js';
+import { isoDate, parseIso, addDays, addMonths, monthGrid, nextMonday, nextOccurrence, groupUpcoming, expiredDone, bucket, between, placeOrder, addMissingOrders, peaksOf } from './logic.js';
 import * as db from './db.js';
 import { strings } from './i18n.js';
 
@@ -8,6 +8,7 @@ const uuid = () => crypto.randomUUID();
 const svg = (d, sw = 2) => `<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const I = {
   back: svg('<path d="M15 5l-7 7 7 7"/>', 2.4),
+  next: svg('<path d="M9 5l7 7-7 7"/>', 2.4),
   x: svg('<path d="M6 6l12 12M18 6L6 18"/>', 2.4),
   search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
   settings: svg('<path d="M4 6h9M19 6h1M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="16" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
@@ -472,39 +473,114 @@ $('#ed-save').onclick = () => history.back();
 $('#ed-meta').onclick = detailsSheet;
 
 // One sheet for date, time, repeat and priority; every tap applies at once.
+// Time wheels: 5-minute steps, rows of 36px (keep in step with .wheel in style.css).
+const ROW = 36;
+const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINS = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0'));
+
 function detailsSheet() {
   const root = $('#sheet-root');
   const td = today();
   const quick = [[t('today'), td], [t('tomorrow'), addDays(td, 1)], [fmt(nextMonday(td), { weekday: 'short', day: 'numeric' }), nextMonday(td)]];
+  const ui = { open: null, month: ed.date.slice(0, 7) }; // open: 'cal' | 'time' | null, one at a time so it fits
   const seg = (k, opts, cls = '') => `<div class="seg ${cls}" data-k="${k}">${opts.map(([label, v, pre = '', aria = '']) =>
     `<button data-v="${esc(v)}" aria-pressed="${String(ed[k] ?? 0) === String(v)}"${aria ? ` aria-label="${esc(aria)}"` : ''}>${pre}${label ? `<span>${esc(label)}</span>` : ''}</button>`).join('')}`;
   const box = openDialog('', 'details');
   box.setAttribute('aria-label', t('details'));
+
+  const calendar = () => {
+    const wd = Array.from({ length: 7 }, (_, i) => fmt(addDays('2024-01-01', i), { weekday: 'narrow' })); // 1 Jan 2024 = Monday
+    return `<div class="cal"><div class="cal-head">
+<button data-act="prev" aria-label="${esc(t('prevMonth'))}">${I.back}</button><span class="cal-title">${esc(fmt(`${ui.month}-01`, { month: 'long', year: 'numeric' }))}</span><button data-act="next" aria-label="${esc(t('nextMonth'))}">${I.next}</button></div>
+<div class="cal-grid">${wd.map((d) => `<span class="wd" aria-hidden="true">${esc(d)}</span>`).join('')}${monthGrid(ui.month).map((d) => (d
+    ? `<button data-day="${d}" class="${d === td ? 'today' : d < td ? 'past' : ''}" aria-pressed="${d === ed.date}" aria-label="${esc(fmt(d, { weekday: 'long', day: 'numeric', month: 'long' }))}">${Number(d.slice(8))}</button>`
+    : '<span></span>')).join('')}</div></div>`;
+  };
+  const wheels = () => `${seg('time', ['09:00', '12:00', '15:00', '18:00'].map((v) => [v, v]), 'quick')}</div>
+<div class="wheels"><div class="wheel" data-w="h" tabindex="0" aria-label="${esc(t('hours'))}">${HOURS.map((h) => `<span>${h}</span>`).join('')}</div><b aria-hidden="true">:</b>
+<div class="wheel" data-w="m" tabindex="0" aria-label="${esc(t('minutes'))}">${MINS.map((m) => `<span>${m}</span>`).join('')}</div></div>`;
+
   const draw = () => {
     const other = !quick.some(([, v]) => v === ed.date);
     box.innerHTML = `<h3>${esc(t('date'))}</h3>${seg('date', quick)}
-<label class="${other ? 'on' : ''}">${I.cal}<span>${esc(other ? fmt(ed.date, { day: 'numeric', month: 'short' }) : t('otherDate'))}</span><input type="date" value="${ed.date}" aria-label="${esc(t('pickDate'))}"></label></div>
-<h3>${esc(t('time'))}</h3><div class="seg"><label class="${ed.time ? 'on' : ''}">${I.clock}<span>${esc(ed.time || t('addTime'))}</span><input type="time" value="${ed.time || ''}" aria-label="${esc(t('addTime'))}"></label>${ed.time ? `<button class="x" data-act="notime" aria-label="${esc(t('clearTime'))}">${I.x}</button>` : ''}</div>
+<button data-act="cal" aria-expanded="${ui.open === 'cal'}" aria-pressed="${other || ui.open === 'cal'}">${I.cal}<span>${esc(other ? fmt(ed.date, { day: 'numeric', month: 'short' }) : t('otherDate'))}</span></button></div>
+${ui.open === 'cal' ? calendar() : ''}
+<h3>${esc(t('time'))}</h3><div class="seg"><button data-act="time" aria-expanded="${ui.open === 'time'}" aria-pressed="${!!ed.time}">${I.clock}<span class="tv">${esc(ed.time || t('addTime'))}</span></button>${ed.time ? `<button class="x" data-act="notime" aria-label="${esc(t('clearTime'))}">${I.x}</button>` : ''}</div>
+${ui.open === 'time' ? wheels() : ''}
 <h3>${esc(t('repeat'))}</h3>${seg('repeat', ['none', 'daily', 'weekly', 'monthly'].map((k) => [t(k), k]))}</div>
 <h3>${esc(t('priority'))}</h3>${seg('priority', [['', 0, `<span class="pnone">${I.x}</span>`, t('noPriority')], ...[1, 2, 3].map((p) => [t(PRIO[p]), p, pdot(p)])], 'prio')}</div>
 <button class="opt ok" data-act="ok">${esc(t('ok'))}</button>`;
+    if (ui.open === 'time') setupWheels();
+    if (ui.open === 'cal') setupSwipe();
   };
+
+  // Wheels scroll natively (snap + momentum); the time is taken once a wheel settles.
+  const setupWheels = () => {
+    const [hw, mw] = box.querySelectorAll('.wheel');
+    const [h, m] = ed.time.split(':').map(Number);
+    hw.scrollTop = h * ROW;
+    mw.scrollTop = Math.min(11, Math.round(m / 5)) * ROW;
+    const pick = (w) => Math.max(0, Math.min(w.children.length - 1, Math.round(w.scrollTop / ROW)));
+    const value = () => `${HOURS[pick(hw)]}:${MINS[pick(mw)]}`;
+    let last = value(); // an old 11:32 stays 11:32 until a wheel is actually turned
+    let settle;
+    const commit = () => {
+      const v = value();
+      if (v === last) return;
+      last = ed.time = v;
+      box.querySelector('.tv').textContent = v;
+      box.querySelectorAll('.quick button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
+      renderEditor();
+    };
+    for (const w of [hw, mw]) {
+      const mark = () => [...w.children].forEach((c, i) => c.classList.toggle('sel', i === pick(w)));
+      mark();
+      w.addEventListener('scroll', () => { mark(); clearTimeout(settle); settle = setTimeout(commit, 140); }, { passive: true });
+      w.addEventListener('click', (e) => { // tap a number to roll it into the middle
+        const i = [...w.children].indexOf(e.target);
+        if (i >= 0) w.scrollTo({ top: i * ROW, behavior: 'smooth' });
+      });
+      w.addEventListener('keydown', (e) => {
+        const d = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+        if (d) { e.preventDefault(); w.scrollBy({ top: d * ROW, behavior: 'smooth' }); }
+      });
+    }
+  };
+  // Swipe the calendar sideways to change month.
+  const setupSwipe = () => {
+    const g = box.querySelector('.cal-grid');
+    let x0 = null;
+    g.onpointerdown = (e) => (x0 = e.clientX);
+    g.onpointerup = (e) => {
+      const dx = e.clientX - (x0 ?? e.clientX);
+      x0 = null;
+      if (Math.abs(dx) > 50) { ui.month = addMonths(ui.month, dx < 0 ? 1 : -1); draw(); }
+    };
+  };
+
   const changed = () => { draw(); renderEditor(); };
   root.onclick = (e) => {
     if (e.target.classList.contains('scrim')) return closeDialog();
-    if (e.target.matches('input')) { try { e.target.showPicker(); } catch {} return; }
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.act === 'ok') return closeDialog();
-    if (b.dataset.act === 'notime') ed.time = null;
-    else { const k = b.parentElement.dataset.k; ed[k] = k === 'priority' ? Number(b.dataset.v) : b.dataset.v; }
+    const act = b.dataset.act;
+    if (act === 'ok') return closeDialog();
+    if (b.dataset.day) { ed.date = b.dataset.day; ui.open = null; }
+    else if (act === 'prev' || act === 'next') ui.month = addMonths(ui.month, act === 'next' ? 1 : -1);
+    else if (act === 'cal') { ui.open = ui.open === 'cal' ? null : 'cal'; ui.month = ed.date.slice(0, 7); }
+    else if (act === 'time') {
+      if (!ed.time) ed.time = `${String((new Date().getHours() + 1) % 24).padStart(2, '0')}:00`; // next full hour
+      ui.open = ui.open === 'time' ? null : 'time';
+    } else if (act === 'notime') { ed.time = null; if (ui.open === 'time') ui.open = null; }
+    else {
+      const k = b.parentElement.dataset.k;
+      if (!k) return;
+      ed[k] = k === 'priority' ? Number(b.dataset.v) : b.dataset.v;
+      if (k === 'date') ui.open = ui.open === 'cal' ? null : ui.open;
+    }
     changed();
   };
-  root.onchange = (e) => {
-    if (e.target.type === 'date' && e.target.value) ed.date = e.target.value;
-    if (e.target.type === 'time') ed.time = e.target.value || null;
-    changed();
-  };
+  root.onchange = null;
   draw();
 }
 
@@ -795,18 +871,15 @@ function sheet({ title, message, options }) {
   return new Promise((resolve) => {
     const root = $('#sheet-root');
     openDialog(`${title ? `<h2>${esc(title)}</h2>` : ''}${message ? `<p>${esc(message)}</p>` : ''}
-${options.map((o, i) => (o.input
-    ? `<label class="opt">${esc(o.label)}<input type="${o.input}" value="${esc(o.value || '')}" aria-label="${esc(o.label)}"></label>`
-    : `<button class="opt ${o.kind || ''}" data-i="${i}"><b>${o.icon || ''}${esc(o.label)}</b>${o.hint ? `<span>${esc(o.hint)}</span>` : ''}</button>`)).join('')}
+${options.map((o, i) => `<button class="opt ${o.kind || ''}" data-i="${i}"><b>${o.icon || ''}${esc(o.label)}</b>${o.hint ? `<span>${esc(o.hint)}</span>` : ''}</button>`).join('')}
 <button class="opt cancel" data-i="-1">${esc(t('cancel'))}</button>`);
     const done = (v) => { closeDialog(); resolve(v); };
     root.onclick = (e) => {
       if (e.target.classList.contains('scrim')) return done(null);
-      if (e.target.matches('input')) { try { e.target.showPicker(); } catch {} return; }
       const b = e.target.closest('button[data-i]');
       if (b) done(b.dataset.i === '-1' ? null : options[b.dataset.i].value);
     };
-    root.onchange = (e) => e.target.value && done(e.target.value);
+    root.onchange = null;
   });
 }
 
