@@ -487,10 +487,14 @@ function detailsSheet() {
     `<button data-v="${esc(v)}" aria-pressed="${String(ed[k] ?? 0) === String(v)}"${aria ? ` aria-label="${esc(aria)}"` : ''}>${pre}${label ? `<span>${esc(label)}</span>` : ''}</button>`).join('')}`;
   const box = openDialog('', 'details');
   box.setAttribute('aria-label', t('details'));
+  // Calendar / wheels float over the popup, pinned under (or above) the button that opened them.
+  const pop = document.createElement('div');
+  pop.className = 'pop';
+  root.append(pop);
 
   const calendar = () => {
     const wd = Array.from({ length: 7 }, (_, i) => fmt(addDays('2024-01-01', i), { weekday: 'narrow' })); // 1 Jan 2024 = Monday
-    return `<div class="cal"><div class="cal-head">
+    return `<div class="calendar"><div class="cal-head">
 <button data-act="prev" aria-label="${esc(t('prevMonth'))}">${I.back}</button><span class="cal-title">${esc(fmt(`${ui.month}-01`, { month: 'long', year: 'numeric' }))}</span><button data-act="next" aria-label="${esc(t('nextMonth'))}">${I.next}</button></div>
 <div class="cal-grid">${wd.map((d) => `<span class="wd" aria-hidden="true">${esc(d)}</span>`).join('')}${monthGrid(ui.month).map((d) => (d
     ? `<button data-day="${d}" class="${d === td ? 'today' : d < td ? 'past' : ''}" aria-pressed="${d === ed.date}" aria-label="${esc(fmt(d, { weekday: 'long', day: 'numeric', month: 'long' }))}">${Number(d.slice(8))}</button>`
@@ -504,19 +508,31 @@ function detailsSheet() {
     const other = !quick.some(([, v]) => v === ed.date);
     box.innerHTML = `<h3>${esc(t('date'))}</h3>${seg('date', quick)}
 <button data-act="cal" aria-expanded="${ui.open === 'cal'}" aria-pressed="${other || ui.open === 'cal'}">${I.cal}<span>${esc(other ? fmt(ed.date, { day: 'numeric', month: 'short' }) : t('otherDate'))}</span></button></div>
-${ui.open === 'cal' ? calendar() : ''}
 <h3>${esc(t('time'))}</h3><div class="seg"><button data-act="time" aria-expanded="${ui.open === 'time'}" aria-pressed="${!!ed.time}">${I.clock}<span class="tv">${esc(ed.time || t('addTime'))}</span></button>${ed.time ? `<button class="x" data-act="notime" aria-label="${esc(t('clearTime'))}">${I.x}</button>` : ''}</div>
-${ui.open === 'time' ? wheels() : ''}
 <h3>${esc(t('repeat'))}</h3>${seg('repeat', ['none', 'daily', 'weekly', 'monthly'].map((k) => [t(k), k]))}</div>
 <h3>${esc(t('priority'))}</h3>${seg('priority', [['', 0, `<span class="pnone">${I.x}</span>`, t('noPriority')], ...[1, 2, 3].map((p) => [t(PRIO[p]), p, pdot(p)])], 'prio')}</div>
 <button class="opt ok" data-act="ok">${esc(t('ok'))}</button>`;
+    pop.hidden = !ui.open;
+    pop.innerHTML = ui.open === 'cal' ? calendar() : ui.open === 'time' ? wheels() : '';
+    if (!ui.open) return;
+    place(box.querySelector(`[data-act=${ui.open}]`));
     if (ui.open === 'time') setupWheels();
-    if (ui.open === 'cal') setupSwipe();
+    else setupSwipe();
+  };
+  const place = (btn) => {
+    const a = btn.getBoundingClientRect(), b = box.getBoundingClientRect(), h = pop.offsetHeight;
+    const below = a.bottom + 10, above = a.top - 10 - h;
+    const up = below + h > innerHeight - 8 && above >= 8;
+    pop.classList.toggle('up', up);
+    pop.style.left = `${b.left + 8}px`;
+    pop.style.width = `${b.width - 16}px`;
+    pop.style.top = `${up ? above : Math.max(8, Math.min(below, innerHeight - 8 - h))}px`;
+    pop.style.setProperty('--cx', `${a.left + a.width / 2 - b.left - 8}px`); // the little arrow points at the button
   };
 
   // Wheels scroll natively (snap + momentum); the time is taken once a wheel settles.
   const setupWheels = () => {
-    const [hw, mw] = box.querySelectorAll('.wheel');
+    const [hw, mw] = pop.querySelectorAll('.wheel');
     const [h, m] = ed.time.split(':').map(Number);
     hw.scrollTop = h * ROW;
     mw.scrollTop = Math.min(11, Math.round(m / 5)) * ROW;
@@ -529,7 +545,7 @@ ${ui.open === 'time' ? wheels() : ''}
       if (v === last) return;
       last = ed.time = v;
       box.querySelector('.tv').textContent = v;
-      box.querySelectorAll('.quick button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
+      pop.querySelectorAll('.quick button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
       renderEditor();
     };
     for (const w of [hw, mw]) {
@@ -548,7 +564,7 @@ ${ui.open === 'time' ? wheels() : ''}
   };
   // Swipe the calendar sideways to change month.
   const setupSwipe = () => {
-    const g = box.querySelector('.cal-grid');
+    const g = pop.querySelector('.cal-grid');
     let x0 = null;
     g.onpointerdown = (e) => (x0 = e.clientX);
     g.onpointerup = (e) => {
@@ -560,8 +576,13 @@ ${ui.open === 'time' ? wheels() : ''}
 
   const changed = () => { draw(); renderEditor(); };
   root.onclick = (e) => {
+    const inPop = pop.contains(e.target), b = e.target.closest('button');
+    if (ui.open && !inPop && b?.dataset.act !== ui.open) { // a tap outside the open picker closes it, then still does its thing
+      ui.open = null;
+      draw();
+      if (!b || e.target.classList.contains('scrim')) return;
+    }
     if (e.target.classList.contains('scrim')) return closeDialog();
-    const b = e.target.closest('button');
     if (!b) return;
     const act = b.dataset.act;
     if (act === 'ok') return closeDialog();
