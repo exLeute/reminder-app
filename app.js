@@ -513,21 +513,28 @@ function detailsSheet() {
 <h3>${esc(t('priority'))}</h3>${seg('priority', [['', 0, `<span class="pnone">${I.x}</span>`, t('noPriority')], ...[1, 2, 3].map((p) => [t(PRIO[p]), p, pdot(p)])], 'prio')}</div>
 <button class="opt ok" data-act="ok">${esc(t('ok'))}</button>`;
     pop.hidden = !ui.open;
-    pop.innerHTML = ui.open === 'cal' ? calendar() : ui.open === 'time' ? wheels() : '';
-    if (!ui.open) return;
-    place(box.querySelector(`[data-act=${ui.open}]`));
+    if (!ui.open) return void (pop.innerHTML = '');
+    const btn = box.querySelector(`[data-act=${ui.open}]`);
+    // The button grows into the panel's tab: same face, tapping it closes the panel.
+    pop.innerHTML = `<div class="pop-tab"><button data-act="${ui.open}" aria-expanded="true">${btn.innerHTML}</button></div>
+<div class="pop-body">${ui.open === 'cal' ? calendar() : wheels()}</div>`;
+    place(btn);
     if (ui.open === 'time') setupWheels();
     else setupSwipe();
   };
+  // Tab sits exactly over the button's cell in its row; the body spans the row's width under it (above if no room).
   const place = (btn) => {
-    const a = btn.getBoundingClientRect(), b = box.getBoundingClientRect(), h = pop.offsetHeight;
-    const below = a.bottom + 10, above = a.top - 10 - h;
-    const up = below + h > innerHeight - 8 && above >= 8;
+    const row = btn.parentElement.getBoundingClientRect(), a = btn.getBoundingClientRect();
+    const l = Math.max(row.left, a.left - 3), r = Math.min(row.right, a.right + 3); // 3px = .seg padding
+    const tab = pop.firstElementChild;
+    Object.assign(tab.style, { marginLeft: `${l - row.left}px`, width: `${r - l}px`, height: `${row.height}px` });
+    Object.assign(pop.style, { left: `${row.left}px`, width: `${row.width}px` });
+    const h = pop.offsetHeight;
+    const up = row.top + h > innerHeight - 8 && row.bottom - h >= 8;
     pop.classList.toggle('up', up);
-    pop.style.left = `${b.left + 8}px`;
-    pop.style.width = `${b.width - 16}px`;
-    pop.style.top = `${up ? above : Math.max(8, Math.min(below, innerHeight - 8 - h))}px`;
-    pop.style.setProperty('--cx', `${a.left + a.width / 2 - b.left - 8}px`); // the little arrow points at the button
+    pop.classList.toggle('fl', l - row.left < 1); // tab flush with the left edge: no curve there
+    pop.classList.toggle('fr', row.right - r < 1);
+    pop.style.top = `${up ? row.bottom - h : row.top}px`;
   };
 
   // Wheels scroll natively (snap + momentum); the time is taken once a wheel settles.
