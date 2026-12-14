@@ -53,7 +53,8 @@ function applyStatic() {
   document.querySelectorAll('[data-i18n-ph]').forEach((el) => (el.placeholder = t(el.dataset.i18nPh)));
   document.querySelectorAll('[data-days]').forEach((el) => (el.textContent = t('days', { n: el.dataset.days })));
   document.querySelectorAll('.seg[data-key] button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === String(S[b.parentElement.dataset.key]))));
-  $('#today-label').textContent = new Intl.DateTimeFormat(locale(), { weekday: 'long', day: 'numeric', month: 'short' }).format(new Date());
+  const now = new Date();
+  $('#today-label').innerHTML = `${esc(new Intl.DateTimeFormat(locale(), { weekday: 'long' }).format(now))} <span>${esc(new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(now))}</span>`;
   syncBars();
 }
 
@@ -162,6 +163,7 @@ function render() {
   }
   $('#results').hidden = !ws.length;
   listEl.innerHTML = (ws.length ? '' : backupNudge()) + (html || `<p class="empty">${esc(t(ws.length ? 'noMatches' : tab === 'up' ? 'emptyUp' : 'emptyDone'))}</p>`);
+  listEl.dispatchEvent(new Event('scroll')); // refresh the "more below" fade
 }
 
 async function toggleDone(id) {
@@ -214,7 +216,7 @@ listEl.addEventListener('pointermove', (e) => {
     clearTimeout(press); // moved before the long-press: it's a scroll or a swipe
     if (Math.abs(dy) > Math.abs(dx)) { drag = null; return; } // vertical: let the list scroll
     drag.locked = true;
-    drag.wrap.setPointerCapture(e.pointerId);
+    try { drag.wrap.setPointerCapture(e.pointerId); } catch {}
     drag.row.style.transition = 'none';
   }
   drag.dx = dx;
@@ -329,9 +331,47 @@ $('#tab-done').onclick = () => { tab = 'done'; render(); };
 searchEl.addEventListener('input', render);
 searchEl.addEventListener('keydown', (e) => e.key === 'Enter' && searchEl.blur()); // "Search" key just closes the keyboard
 $('#search-clear').onclick = () => { searchEl.value = ''; render(); searchEl.focus(); };
-$('#search-cancel').onclick = () => { searchEl.value = ''; searchEl.blur(); render(); };
-$('#btn-new').onclick = () => openEditor(null);
-$('#btn-quick-voice').onclick = () => { openEditor(null); startRecording(); };
+
+// + button: tap = new reminder. Hold = Dictate (above) and Record (left) appear; slide onto one and let go.
+const fab = $('#btn-new'), fabs = $('#fabs');
+let hold = null;
+fab.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  try { fab.setPointerCapture(e.pointerId); } catch {}
+  const h = hold = { open: false, pick: null };
+  h.timer = setTimeout(() => { h.open = true; fabs.classList.add('open'); navigator.vibrate?.(12); }, 280);
+});
+const holdMove = (e) => {
+  if (!hold?.open) return;
+  const pick = [...fabs.querySelectorAll('.fab-opt')].find((o) => {
+    const r = o.querySelector('.ic').getBoundingClientRect();
+    return Math.hypot(e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2) < 48;
+  }) || null;
+  if (pick === hold.pick) return;
+  hold.pick?.classList.remove('hot');
+  pick?.classList.add('hot');
+  if (pick) navigator.vibrate?.(6);
+  hold.pick = pick;
+};
+fab.addEventListener('pointermove', holdMove);
+const endHold = (e) => {
+  if (!hold) return;
+  holdMove(e); // where the finger is when it lifts decides
+  const { open, pick, timer } = hold;
+  hold = null;
+  clearTimeout(timer);
+  fabs.classList.remove('open');
+  pick?.classList.remove('hot');
+  if (e.type === 'pointercancel') return;
+  if (!open) return openEditor(null);
+  if (!pick) return; // let go elsewhere: nothing
+  openEditor(null);
+  if (pick.dataset.act === 'record') startRecording(); else toggleDictation();
+};
+fab.addEventListener('pointerup', endHold);
+fab.addEventListener('pointercancel', endHold);
+fab.addEventListener('contextmenu', (e) => e.preventDefault());
+fab.addEventListener('click', (e) => e.detail === 0 && openEditor(null)); // keyboard Enter/Space
 $('#btn-settings').onclick = () => { updateSettingsInfo(); openScreen('settings'); };
 
 /* ---------- navigation (Android back button / gesture closes screens) ---------- */
@@ -352,6 +392,7 @@ addEventListener('popstate', async () => {
 /* ---------- editor ---------- */
 let ed = null;
 const edText = $('#ed-text');
+const edAudio = $('#ed-audio');
 
 function openEditor(r) {
   ed = r ? structuredClone(r) : { id: uuid(), text: '', date: today(), time: null, repeat: 'none', priority: 0, audio: [], createdAt: Date.now(), doneAt: null };
@@ -363,26 +404,21 @@ function openEditor(r) {
 }
 
 function renderEditor() {
-  $('#ed-date-label').textContent = dayLabel(ed.date);
-  $('#ed-date').classList.toggle('late', !ed.doneAt && ed.date < today());
-  $('#ed-time-label').textContent = ed.time || t('addTime');
-  $('#ed-time-chip').classList.toggle('on', !!ed.time);
-  $('#ed-time').value = ed.time || '';
-  $('#ed-time-clear').hidden = !ed.time;
-  $('#ed-repeat-label').textContent = ed.repeat === 'none' ? '' : t(ed.repeat);
-  $('#ed-repeat').classList.toggle('on', ed.repeat !== 'none');
   const p = ed.priority || 0;
-  $('#ed-prio-label').textContent = p ? t(PRIO[p]) : '';
-  $('#ed-prio').className = `chip${p ? ` prio-chip p${p}` : ''}`;
-  $('#ed-prio .tl').dataset.p = p;
+  $('#ed-meta-label').textContent = `${dayLabel(ed.date)}${ed.time ? ` · ${ed.time}` : ''}`;
+  $('#ed-meta').classList.toggle('late', !ed.doneAt && ed.date < today());
+  $('#ed-meta-rep').hidden = ed.repeat === 'none';
+  $('#ed-meta-tl').hidden = !p;
+  $('#ed-meta-tl').dataset.p = p;
 }
 
-const bars = (id) => Array.from({ length: 32 }, (_, i) => `<i style="height:${6 + ((id.charCodeAt(i % id.length) * (i + 7)) % 20)}px"></i>`).join('');
+const bars = (id) => Array.from({ length: 64 }, (_, i) => `<i style="height:${6 + ((id.charCodeAt(i % id.length) * (i + 7)) % 20)}px"></i>`).join('');
 function renderAudio() {
   stopPlayer();
-  $('#ed-audio').innerHTML = ed.audio.map((a) => `<div class="voice" data-id="${esc(a.id)}">
+  edAudio.innerHTML = ed.audio.map((a) => `<div class="voice" data-id="${esc(a.id)}">
 <button class="play" aria-label="${esc(t('play'))}">${I.play}</button><div class="bars" aria-hidden="true">${bars(a.id)}</div>
 <span class="dur">${fmtDur(a.duration)}</span><button class="x" aria-label="${esc(t('deleteVoice'))}">${I.x}</button></div>`).join('');
+  edAudio.parentElement.dispatchEvent(new Event('scroll'));
 }
 
 // Resolves true when closed. On a failed save it stays open so nothing typed is lost.
@@ -416,30 +452,43 @@ async function closeEditor() {
 
 $('#ed-back').onclick = () => history.back();
 $('#ed-save').onclick = () => history.back();
-$('#ed-time').addEventListener('change', (e) => { ed.time = e.target.value || null; renderEditor(); });
-$('#ed-time').addEventListener('click', (e) => { try { e.target.showPicker(); } catch {} }); // desktop: open the picker
-$('#ed-time-clear').onclick = () => { ed.time = null; renderEditor(); };
-$('#ed-date').onclick = pickDate;
-$('#ed-date2').onclick = pickDate;
-$('#ed-repeat').onclick = async () => {
-  const v = await sheet({ options: ['none', 'daily', 'weekly', 'monthly'].map((k) => ({ label: t(k), value: k, hint: ed.repeat === k ? '✓' : '' })) });
-  if (v) { ed.repeat = v; renderEditor(); }
-};
+$('#ed-meta').onclick = detailsSheet;
 
-$('#ed-prio').onclick = async () => {
-  const v = await sheet({ options: [3, 2, 1, 0].map((p) => ({
-    label: t(p ? PRIO[p] : 'noPriority'), value: String(p), icon: tl(p), hint: (ed.priority || 0) === p ? '✓' : '' })) });
-  if (v !== null) { ed.priority = Number(v); renderEditor(); }
-};
-
-async function pickDate() {
+// One sheet for date, time, repeat and priority; every tap applies at once.
+function detailsSheet() {
+  const root = $('#sheet-root');
   const td = today();
-  const opt = (label, value) => ({ label, value, hint: fmt(value, { weekday: 'short', day: 'numeric', month: 'short' }) });
-  const v = await sheet({
-    options: [opt(t('today'), td), opt(t('tomorrow'), addDays(td, 1)), opt(t('nextMonday'), nextMonday(td)), opt(t('inWeek'), addDays(td, 7)),
-      { label: t('pickDate'), input: 'date', value: ed.date }],
-  });
-  if (v) { ed.date = v; renderEditor(); }
+  const quick = [[t('today'), td], [t('tomorrow'), addDays(td, 1)], [fmt(nextMonday(td), { weekday: 'short', day: 'numeric' }), nextMonday(td)]];
+  const seg = (k, opts, cls = '') => `<div class="seg ${cls}" data-k="${k}">${opts.map(([label, v, pre = '']) =>
+    `<button data-v="${esc(v)}" aria-pressed="${String(ed[k] ?? 0) === String(v)}">${pre}<span>${esc(label)}</span></button>`).join('')}`;
+  const draw = () => {
+    const other = !quick.some(([, v]) => v === ed.date);
+    root.innerHTML = `<div class="scrim"></div><div class="sheet details" role="dialog" aria-modal="true" aria-label="${esc(t('details'))}">
+<h3>${esc(t('date'))}</h3>${seg('date', quick)}
+<label class="${other ? 'on' : ''}">${I.cal}<span>${esc(other ? fmt(ed.date, { day: 'numeric', month: 'short' }) : t('otherDate'))}</span><input type="date" value="${ed.date}" aria-label="${esc(t('pickDate'))}"></label></div>
+<h3>${esc(t('time'))}</h3><div class="seg"><label class="${ed.time ? 'on' : ''}">${I.clock}<span>${esc(ed.time || t('addTime'))}</span><input type="time" value="${ed.time || ''}" aria-label="${esc(t('addTime'))}"></label>${ed.time ? `<button class="x" data-act="notime" aria-label="${esc(t('clearTime'))}">${I.x}</button>` : ''}</div>
+<h3>${esc(t('repeat'))}</h3>${seg('repeat', ['none', 'daily', 'weekly', 'monthly'].map((k) => [t(k), k]))}</div>
+<h3>${esc(t('priority'))}</h3>${seg('priority', [0, 1, 2, 3].map((p) => [t(p ? PRIO[p] : 'noPriority'), p, tl(p)]), 'prio')}</div>
+<button class="opt ok" data-act="ok">${esc(t('ok'))}</button></div>`;
+  };
+  const close = () => { root.innerHTML = ''; root.onclick = root.onchange = null; };
+  const changed = () => { draw(); renderEditor(); };
+  root.onclick = (e) => {
+    if (e.target.classList.contains('scrim')) return close();
+    if (e.target.matches('input')) { try { e.target.showPicker(); } catch {} return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.act === 'ok') return close();
+    if (b.dataset.act === 'notime') ed.time = null;
+    else { const k = b.parentElement.dataset.k; ed[k] = k === 'priority' ? Number(b.dataset.v) : b.dataset.v; }
+    changed();
+  };
+  root.onchange = (e) => {
+    if (e.target.type === 'date' && e.target.value) ed.date = e.target.value;
+    if (e.target.type === 'time') ed.time = e.target.value || null;
+    changed();
+  };
+  draw();
 }
 
 function setStatus(html) {
@@ -453,7 +502,8 @@ let sr = null;
 function stopDictation() {
   sr?.stop();
 }
-$('#ed-dictate').onclick = () => {
+$('#ed-dictate').onclick = () => toggleDictation();
+function toggleDictation() {
   if (sr) return stopDictation();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { toast(t('noDictation')); edText.focus(); return; }
@@ -478,7 +528,7 @@ $('#ed-dictate').onclick = () => {
   sr = rec;
   $('#ed-dictate').classList.add('on');
   setStatus(`<span class="pulse"></span>${esc(t('listening'))}`);
-};
+}
 
 /* voice notes */
 let recording = null;
@@ -527,7 +577,7 @@ function stopPlayer() {
   player.el.querySelectorAll('.bars i').forEach((b) => b.classList.remove('past'));
   player = null;
 }
-$('#ed-audio').addEventListener('click', async (e) => {
+edAudio.addEventListener('click', async (e) => {
   const el = e.target.closest('.voice');
   if (!el) return;
   const a = ed.audio.find((x) => x.id === el.dataset.id);
@@ -684,18 +734,40 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { applyStatic(); render(); }
 });
 
-// Keyboard: keep the editor inside the visible area (iOS pans the page instead of resizing it)
-// and compact its toolbar while the keyboard is up.
+// Keyboard. Android (VirtualKeyboard API, set up in index.html): the keyboard overlays the app and
+// screens shrink by env(keyboard-inset-height). iOS: follow the visual viewport instead.
+const vk = navigator.virtualKeyboard;
 const vv = window.visualViewport;
-let fullH = 0;
-function fitViewport() {
-  fullH = Math.max(fullH, vv.height);
-  const root = document.documentElement.style;
-  root.setProperty('--vvh', `${vv.height}px`);
-  root.setProperty('--vvt', `${vv.offsetTop}px`);
-  document.documentElement.classList.toggle('kb', vv.height < fullH - 120);
+const setKb = (on) => document.documentElement.classList.toggle('kb', on);
+if (vk) {
+  vk.addEventListener('geometrychange', () => setKb(vk.boundingRect.height > 0));
+} else if (vv) {
+  let fullH = 0;
+  const fitViewport = () => {
+    fullH = Math.max(fullH, vv.height);
+    const root = document.documentElement.style;
+    root.setProperty('--vvh', `${vv.height}px`);
+    root.setProperty('--vvt', `${vv.offsetTop}px`);
+    setKb(vv.height < fullH - 120);
+  };
+  vv.addEventListener('resize', fitViewport);
+  vv.addEventListener('scroll', fitViewport);
+  fitViewport();
 }
-if (vv) { vv.addEventListener('resize', fitViewport); vv.addEventListener('scroll', fitViewport); fitViewport(); }
+
+// iOS-style hints that a list goes on: a soft fade at whichever edge has more, and a hairline
+// under the screen's header once its content has scrolled.
+function scrollCues(el) {
+  const update = () => {
+    const up = el.scrollTop > 2;
+    el.classList.toggle('more-up', up);
+    el.classList.toggle('more-down', el.scrollTop + el.clientHeight < el.scrollHeight - 2);
+    el.parentElement.classList.toggle('scrolled', up);
+  };
+  el.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(update).observe(el);
+}
+document.querySelectorAll('.scroller').forEach(scrollCues);
 
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = I[el.dataset.icon]));
 applyStatic();

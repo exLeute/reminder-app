@@ -14,6 +14,9 @@
     var dark = th === 'dark' || (th === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
     if (th !== 'system') document.documentElement.dataset.theme = th;
     document.querySelector('meta[name=theme-color]').content = dark ? '#000000' : '#F2F2F7';
+    // Android: the keyboard slides over the app (its own background shows behind it) instead of
+    // resizing the window, which flashed the window colour. Screens shrink via env(keyboard-inset-height).
+    if ('virtualKeyboard' in navigator) navigator.virtualKeyboard.overlaysContent = true;
   })();
 </script>
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -32,17 +35,15 @@
 
 <main id="list" class="screen">
   <header class="top">
-    <p class="eyebrow" id="today-label"></p>
+    <h1 class="day" id="today-label"></h1>
     <button class="round" id="btn-settings" data-icon="settings" data-i18n-aria="settings"></button>
   </header>
-  <h1 data-i18n="title"></h1>
   <div class="searchrow">
     <label class="searchbar">
       <span data-icon="search"></span>
       <input id="search" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" data-i18n-ph="searchPh" data-i18n-aria="search">
       <button type="button" class="clear" id="search-clear" data-icon="xfill" data-i18n-aria="clearSearch" hidden></button>
     </label>
-    <button type="button" class="cancel-search" id="search-cancel" data-i18n="cancel"></button>
   </div>
   <div class="tabs" id="tabs" role="tablist">
     <button role="tab" id="tab-up" aria-selected="true"><span data-i18n="upcoming"></span><span class="count" id="count-up"></span></button>
@@ -50,9 +51,11 @@
     <span class="ink" aria-hidden="true"></span>
   </div>
   <p class="results" id="results" hidden></p>
-  <div id="items"></div>
-  <div class="fabs">
-    <button class="fab-mic" id="btn-quick-voice" data-icon="mic" data-i18n-aria="quickVoice"></button>
+  <div id="items" class="scroller"></div>
+  <!-- Tap + for a new reminder; hold it and slide onto Dictate or Record. -->
+  <div class="fabs" id="fabs">
+    <div class="fab-opt" data-act="dictate" aria-hidden="true"><span class="lbl" data-i18n="dictate"></span><span class="ic" data-icon="mic"></span></div>
+    <div class="fab-opt" data-act="record" aria-hidden="true"><span class="lbl" data-i18n="recordShort"></span><span class="ic"><i class="dot"></i></span></div>
     <button class="fab" id="btn-new" data-icon="plus" data-i18n-aria="newReminder"></button>
   </div>
 </main>
@@ -60,22 +63,17 @@
 <section id="editor" class="screen editor" hidden>
   <header class="bar">
     <button class="round" id="ed-back" data-icon="back" data-i18n-aria="back"></button>
+    <button class="meta-pill" id="ed-meta" data-i18n-aria="details"><span class="cal" data-icon="cal"></span><span id="ed-meta-label"></span><span class="rep" id="ed-meta-rep" data-icon="repeat" hidden></span><span class="tl" id="ed-meta-tl" data-p="0" aria-hidden="true" hidden><i></i><i></i><i></i></span></button>
     <button class="primary" id="ed-save" data-i18n="save"></button>
   </header>
-  <div class="chips">
-    <button class="chip on" id="ed-date"><span data-icon="cal"></span><span id="ed-date-label"></span></button>
-    <label class="chip" id="ed-time-chip"><span data-icon="clock"></span><span id="ed-time-label"></span><input type="time" id="ed-time" data-i18n-aria="addTime"></label>
-    <button class="chip" id="ed-time-clear" data-icon="x" data-i18n-aria="clearTime" hidden></button>
-    <button class="chip" id="ed-repeat" data-i18n-aria="repeat"><span data-icon="repeat"></span><span id="ed-repeat-label"></span></button>
-    <button class="chip" id="ed-prio" data-i18n-aria="priority"><span class="tl" data-p="0" aria-hidden="true"><i></i><i></i><i></i></span><span id="ed-prio-label"></span></button>
+  <div class="ed-body scroller">
+    <textarea class="text" id="ed-text" autocapitalize="sentences" data-i18n-ph="placeholder" data-i18n-aria="text"></textarea>
+    <div id="ed-audio"></div>
   </div>
-  <textarea class="text" id="ed-text" autocapitalize="sentences" data-i18n-ph="placeholder" data-i18n-aria="text"></textarea>
-  <div id="ed-audio"></div>
   <p class="status" id="ed-status" aria-live="polite" hidden></p>
-  <footer class="dock">
-    <button class="tool" id="ed-dictate"><span data-icon="mic"></span><span data-i18n="dictate"></span></button>
-    <button class="rec" id="ed-record" data-i18n-aria="record"><span></span></button>
-    <button class="tool" id="ed-date2"><span data-icon="cal"></span><span data-i18n="date"></span></button>
+  <footer class="actions">
+    <button class="act" id="ed-dictate"><span class="ic" data-icon="mic"></span><span class="off" data-i18n="dictate"></span><span class="on" data-i18n="stop"></span></button>
+    <button class="act" id="ed-record" data-i18n-aria="record"><span class="ic"><i class="dot"></i></span><span class="off" data-i18n="recordShort"></span><span class="on" data-i18n="stop"></span></button>
   </footer>
 </section>
 
@@ -85,6 +83,7 @@
     <h2 data-i18n="settings"></h2>
     <span class="spacer"></span>
   </header>
+  <div class="st-body scroller">
   <h3 data-i18n="appearance"></h3>
   <div class="seg" data-key="theme">
     <button data-v="system" data-i18n="system"></button><button data-v="light" data-i18n="light"></button><button data-v="dark" data-i18n="dark"></button>
@@ -108,6 +107,7 @@
     <div class="item"><span data-i18n="storage"></span><span class="sub" id="st-storage"></span></div>
   </div>
   <p class="foot"><span data-i18n="backupHint"></span><br><span id="st-count"></span></p>
+  </div>
 </section>
 
 <div id="sheet-root"></div>
