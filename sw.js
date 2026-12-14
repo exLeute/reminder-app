@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION on every deploy so phones pick up the new files.
-const VERSION = 'v11';
+const VERSION = 'v12';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'logic.js', 'db.js', 'i18n.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 

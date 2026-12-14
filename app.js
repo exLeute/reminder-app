@@ -520,11 +520,13 @@ addEventListener('popstate', async () => {
 
 /* ---------- editor ---------- */
 let ed = null;
+let edIsNew = false; // a new note may already have a draft saved; dropped again if it ends up empty
 const edText = $('#ed-text');
 const edAudio = $('#ed-audio');
 const edCheck = $('#ed-check');
 
 function openEditor(r) {
+  edIsNew = !r;
   ed = r ? structuredClone(r) : { id: uuid(), text: '', date: today(), time: null, repeat: 'none', priority: 0, audio: [], createdAt: Date.now(), doneAt: null, space: cur().id };
   edText.value = ed.text;
   setStatus(null);
@@ -633,6 +635,8 @@ async function closeEditor() {
       const td = today();
       if (!was || (was.priority || 0) !== (ed.priority || 0) || bucket(was, td) !== bucket(ed, td) || spaceOf(was, S.spaces) !== spaceOf(ed, S.spaces)) ed.order = placeOrder(sectionOf(ed), ed.priority || 0);
       await save(ed);
+    } else if (edIsNew && items.some((x) => x.id === ed.id)) {
+      await remove(ed.id); // an autosaved draft that ended up empty
     }
     screens.editor.hidden = true;
     ed = null;
@@ -832,8 +836,32 @@ function toggleDictation() {
   setStatus(`<span class="pulse"></span>${esc(t('listening'))}`);
 }
 
-/* voice notes */
+/* voice notes
+   Safety: the screen is kept on while recording, the note (with the audio so far) is saved every few
+   seconds, and if Android hides the app anyway (power button, another app) the recording stops and is
+   saved right there: Android pauses a web app's microphone in the background, so going on would only
+   fake a timer. */
 let recording = null;
+let wake = null;
+const keepAwake = async (on) => {
+  try {
+    if (on) wake = await navigator.wakeLock?.request('screen');
+    else { await wake?.release(); wake = null; }
+  } catch {} // no wake lock: recording still works, the screen may just dim
+};
+const AUTOSAVE_MS = 5000;
+// The open note as it should be stored right now, including the part of a recording made so far.
+async function persistDraft() {
+  if (!ed) return;
+  const r = recording, target = ed;
+  const audio = [...target.audio];
+  const part = r?.mr && await r.snapshot();
+  if (ed !== target || r?.finalized) return; // finished meanwhile: the final save covers it
+  if (part) audio.push(part);
+  if (!edText.value.trim() && !audio.length && !target.checklist?.length) return;
+  target.order ??= placeOrder(sectionOf(target), target.priority || 0);
+  try { await save({ ...target, text: edText.value, audio }); } catch {}
+}
 const liveEl = $('#ed-live');
 liveEl.querySelector('.bars').innerHTML = '<i></i>'.repeat(PEAKS);
 async function startRecording() {
@@ -856,6 +884,16 @@ async function startRecording() {
   const chunks = [], levels = [];
   const started = Date.now();
   const target = ed;
+  const id = uuid(); // the same id in every autosave and the final save: one voice note, never duplicates
+  const secsNow = () => ((rec.endedAt || Date.now()) - started) / 1000;
+  const asAudio = async () => {
+    if (!chunks.length) return null;
+    const blob = new Blob(chunks, { type: mr.mimeType || 'audio/mp4' });
+    const a = { id, mime: blob.type, data: await blob.arrayBuffer(), duration: Math.round(secsNow()) };
+    const peaks = peaksOf(levels, PEAKS);
+    if (peaks) a.peaks = peaks;
+    return a;
+  };
   let ac, an, buf; // live level meter; recording works without it
   try {
     ac = new AudioContext();
@@ -869,15 +907,10 @@ async function startRecording() {
   rec.done = new Promise((resolve) => (mr.onstop = async () => {
     stream.getTracks().forEach((tr) => tr.stop());
     ac?.close();
-    const secs = (Date.now() - started) / 1000;
-    const blob = new Blob(chunks, { type: mr.mimeType || 'audio/mp4' });
     // Under a second is an accidental tap: don't keep an empty voice note.
-    if (blob.size && secs >= 1) {
-      const a = { id: uuid(), mime: blob.type, data: await blob.arrayBuffer(), duration: Math.round(secs) };
-      const peaks = peaksOf(levels, PEAKS);
-      if (peaks) a.peaks = peaks;
-      target.audio.push(a);
-    }
+    const a = secsNow() >= 1 && await asAudio();
+    rec.finalized = true;
+    if (a) target.audio.push(a);
     if (ed === target) renderAudio();
     resolve();
   }));
@@ -891,23 +924,28 @@ async function startRecording() {
     }
     const recent = levels.slice(-live.length), pad = live.length - recent.length; // newest on the right
     live.forEach((b, i) => (b.style.height = barH(recent[i - pad] ?? 0)));
-    $('#ed-live-time').textContent = fmtDur(Math.floor((Date.now() - started) / 1000));
+    $('#ed-live-time').textContent = fmtDur(Math.floor(secsNow()));
   };
-  Object.assign(rec, { starting: false, mr, timer: setInterval(tick, 80) });
+  Object.assign(rec, { starting: false, mr, snapshot: asAudio, timer: setInterval(tick, 80), autosave: setInterval(persistDraft, AUTOSAVE_MS) });
   tick();
   liveEl.hidden = false;
-  mr.start();
+  mr.start(1000); // a chunk every second, so the autosave always has the audio so far
+  keepAwake(true);
 }
 async function stopRecording() {
   if (!recording) return;
   const r = recording;
   recording = null;
+  r.endedAt = Date.now(); // the length is what was recorded, even if the stop event comes late
   clearInterval(r.timer);
+  clearInterval(r.autosave);
+  keepAwake(false);
   $('#ed-record').classList.remove('on');
   liveEl.hidden = true;
   if (r.starting) return; // the mic never opened; startRecording releases it
   r.mr.stop();
   await r.done;
+  await persistDraft(); // the finished voice note is stored at once, not only when the note is closed
 }
 $('#ed-record').onclick = () => (recording ? stopRecording() : startRecording());
 
@@ -1111,10 +1149,18 @@ function toast(text, action, onAction) {
 }
 
 /* ---------- start ---------- */
+let stoppedHidden = false;
 document.addEventListener('visibilitychange', () => {
-  // iOS may kill a backgrounded app: keep the open draft.
-  if (document.hidden && ed && (edText.value.trim() || ed.audio.length || ed.checklist?.length)) save({ ...ed, text: edText.value });
-  if (!document.hidden) { applyStatic(); render(); }
+  if (document.hidden) {
+    // The phone may close a backgrounded app: store the open note now, then end a recording cleanly.
+    persistDraft();
+    if (recording) { stoppedHidden = true; stopRecording(); }
+    return;
+  }
+  applyStatic();
+  render();
+  if (stoppedHidden && ed) toast(t('recStoppedHidden'));
+  stoppedHidden = false;
 });
 
 // Keyboard. Android (VirtualKeyboard API, set up in index.html): the keyboard overlays the app and
