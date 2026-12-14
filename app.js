@@ -340,8 +340,16 @@ $('#search-clear').onclick = () => { searchEl.value = ''; render(); searchEl.foc
 // + button: tap = new reminder. Hold = Dictate (above) and Record (left) appear; slide onto one and let go.
 const fab = $('#btn-new'), fabs = $('#fabs');
 let hold = null;
+// + opens the note on finger-lift; Android then delivers that same tap as a click to whatever is now
+// under the finger (the note's Record button sits right where + was). Swallow that leftover click.
+let swallowUntil = 0;
+document.addEventListener('click', (e) => {
+  if (performance.now() < swallowUntil) { e.stopPropagation(); e.preventDefault(); }
+}, true);
+const openFromFab = () => { swallowUntil = performance.now() + 500; openEditor(null); };
 fab.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  e.preventDefault(); // no follow-up mouse events either (they'd focus the note's text under the finger)
   try { fab.setPointerCapture(e.pointerId); } catch {}
   const h = hold = { open: false, pick: null };
   h.timer = setTimeout(() => { h.open = true; fabs.classList.add('open'); navigator.vibrate?.(12); }, 280);
@@ -368,9 +376,9 @@ const endHold = (e) => {
   fabs.classList.remove('open');
   pick?.classList.remove('hot');
   if (e.type === 'pointercancel') return;
-  if (!open) return openEditor(null);
+  if (!open) return openFromFab();
   if (!pick) return; // let go elsewhere: nothing
-  openEditor(null);
+  openFromFab();
   if (pick.dataset.act === 'record') startRecording(); else toggleDictation();
 };
 fab.addEventListener('pointerup', endHold);
