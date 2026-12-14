@@ -1,4 +1,7 @@
 // IndexedDB: one store of reminder objects (voice notes inline as ArrayBuffers).
+// The app holds real data: never rename the DB or store, and never delete a field or change what it means.
+// New fields must be optional (old records lack them). A schema change bumps the version and
+// migrates inside onupgradeneeded; it must never drop the existing 'items' store.
 const dbp = new Promise((resolve, reject) => {
   const req = indexedDB.open('reminders', 1);
   req.onupgradeneeded = () => req.result.createObjectStore('items', { keyPath: 'id' });
