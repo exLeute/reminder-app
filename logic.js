@@ -102,3 +102,20 @@ export function peaksOf(levels, n = 40) {
 
 export const expiredDone = (list, keepDays, now) =>
   keepDays > 0 ? list.filter((r) => r.doneAt && now - r.doneAt > keepDays * 864e5) : [];
+
+// Workspaces. Reminders from before workspaces have no `space`: they belong to 'work'.
+// One whose workspace is gone (deleted, or a backup from another phone) shows in the first workspace.
+export const spaceOf = (r, spaces) => {
+  const id = r.space ?? 'work';
+  return spaces.some((s) => s.id === id) ? id : spaces[0].id;
+};
+
+// Checklists: ticked items sink below the open ones; unticking puts it back at the end of the open ones.
+export function tick(list, id) {
+  const it = list.find((c) => c.id === id);
+  if (!it) return list;
+  const rest = list.filter((c) => c !== it), moved = { ...it, done: !it.done };
+  const at = moved.done ? rest.length : rest.findIndex((c) => c.done) === -1 ? rest.length : rest.findIndex((c) => c.done);
+  return [...rest.slice(0, at), moved, ...rest.slice(at)];
+}
+export const progress = (list = []) => [list.filter((c) => c.done).length, list.length];

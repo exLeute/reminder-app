@@ -1,6 +1,6 @@
 // Run: node test/logic.test.mjs
 import assert from 'node:assert/strict';
-import { addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, between, placeOrder, addMissingOrders, peaksOf, addMonths, monthGrid } from '../logic.js';
+import { addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, between, placeOrder, addMissingOrders, peaksOf, addMonths, monthGrid, spaceOf, tick, progress } from '../logic.js';
 
 assert.equal(addDays('2026-12-31', 1), '2027-01-01');
 assert.equal(nextMonday('2026-12-12'), '2026-12-14'); // Sat -> Mon
@@ -59,6 +59,19 @@ assert.deepEqual(dec.slice(0, 2), [null, '2026-12-01']);
 assert.equal(dec.length, 1 + 31);
 assert.equal(monthGrid('2027-02').filter(Boolean).length, 28);
 assert.equal(monthGrid('2026-06')[0], '2026-06-01'); // starts on a Monday: no blanks
+
+const sp = [{ id: 'work' }, { id: 'home' }];
+assert.equal(spaceOf({}, sp), 'work');                       // old reminder
+assert.equal(spaceOf({ space: 'home' }, sp), 'home');
+assert.equal(spaceOf({ space: 'gone' }, sp), 'work');         // deleted workspace
+assert.equal(spaceOf({}, [{ id: 'home' }]), 'home');          // 'work' itself deleted
+const ck = [{ id: 'a', done: false }, { id: 'b', done: false }, { id: 'c', done: true }];
+assert.deepEqual(tick(ck, 'a').map((c) => c.id + +c.done), ['b0', 'c1', 'a1']);
+assert.deepEqual(tick(ck, 'c').map((c) => c.id + +c.done), ['a0', 'b0', 'c0']);
+assert.deepEqual(tick(tick(ck, 'a'), 'a').map((c) => c.id), ['b', 'a', 'c']);
+assert.equal(ck[0].done, false); // not mutated
+assert.deepEqual(progress(ck), [1, 3]);
+assert.deepEqual(progress(undefined), [0, 0]);
 
 const now = Date.UTC(2026, 11, 12);
 const done = [{ doneAt: now - 31 * 864e5 }, { doneAt: now - 5 * 864e5 }, { doneAt: null }];

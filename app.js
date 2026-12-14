@@ -1,4 +1,4 @@
-import { isoDate, parseIso, addDays, addMonths, monthGrid, nextMonday, nextOccurrence, groupUpcoming, expiredDone, bucket, between, placeOrder, addMissingOrders, peaksOf } from './logic.js';
+import { isoDate, parseIso, addDays, addMonths, monthGrid, nextMonday, nextOccurrence, groupUpcoming, expiredDone, bucket, between, placeOrder, addMissingOrders, peaksOf, spaceOf, tick, progress } from './logic.js';
 import * as db from './db.js';
 import { strings } from './i18n.js';
 
@@ -19,6 +19,8 @@ const I = {
   repeat: svg('<path d="M4 12a6 6 0 0 1 6-6h9l-3-3M20 12a6 6 0 0 1-6 6H5l3 3"/>', 2.2),
   cal: svg('<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/>', 2.2),
   check: svg('<path d="M5 12l5 5 9-10"/>', 2.8),
+  list: svg('<circle cx="5.5" cy="7" r="2"/><circle cx="5.5" cy="17" r="2"/><path d="M11 7h9M11 17h9"/>', 2.2),
+  add: svg('<path d="M12 6v12M6 12h12"/>', 2.4),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
   xfill: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="var(--bg)" stroke-width="2.2" stroke-linecap="round"/></svg>',
   play: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>',
@@ -29,12 +31,18 @@ const I = {
 const defaults = { theme: 'system', lang: 'en', dict: navigator.language?.startsWith('uk') ? 'uk-UA' : 'en-US', keep: 30 };
 let S = { ...defaults, ...JSON.parse(localStorage.getItem('settings') || '{}') };
 const saveSettings = () => localStorage.setItem('settings', JSON.stringify(S));
+// Workspaces live in settings. The two defaults keep name null so they follow the app language until renamed.
+const COLORS = ['indigo', 'teal', 'orange', 'pink', 'blue', 'green'];
+if (!Array.isArray(S.spaces) || !S.spaces.length) S.spaces = [{ id: 'work', name: null, color: 'indigo' }, { id: 'personal', name: null, color: 'teal' }];
+const cur = () => S.spaces.find((s) => s.id === S.space) || S.spaces[0];
+const inSpace = (r) => spaceOf(r, S.spaces) === cur().id;
 const t = (k, v = {}) => (strings[S.lang][k] ?? strings.en[k] ?? k).replace(/\{(\w+)\}/g, (_, n) => v[n]);
 const locale = () => (S.lang === 'uk' ? 'uk-UA' : 'en-GB');
 const fmt = (iso, opts) => new Intl.DateTimeFormat(locale(), opts).format(parseIso(iso));
 const today = () => isoDate(new Date());
 const nowHM = () => new Date().toTimeString().slice(0, 5);
 const fmtDur = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const spaceName = (s) => s.name || t(s.id === 'personal' ? 'spacePersonal' : 'spaceWork');
 const BACKUP_NUDGE_DAYS = 30;
 
 function dayLabel(iso) {
@@ -49,6 +57,7 @@ function applyStatic() {
   const root = document.documentElement;
   root.lang = S.lang;
   if (S.theme === 'system') delete root.dataset.theme; else root.dataset.theme = S.theme;
+  root.dataset.accent = cur().color; // each workspace has its own accent colour
   document.querySelectorAll('[data-i18n]').forEach((el) => (el.textContent = t(el.dataset.i18n)));
   document.querySelectorAll('[data-i18n-aria]').forEach((el) => el.setAttribute('aria-label', t(el.dataset.i18nAria)));
   document.querySelectorAll('[data-i18n-ph]').forEach((el) => (el.placeholder = t(el.dataset.i18nPh)));
@@ -94,7 +103,10 @@ async function load() {
   if (changed.length) await db.putMany(changed);
 }
 // The other open reminders listed in the same section as r.
-const sectionOf = (r) => { const td = today(), k = bucket(r, td); return items.filter((x) => !x.doneAt && x.id !== r.id && bucket(x, td) === k); };
+const sectionOf = (r) => {
+  const td = today(), k = bucket(r, td), sp = spaceOf(r, S.spaces);
+  return items.filter((x) => !x.doneAt && x.id !== r.id && bucket(x, td) === k && spaceOf(x, S.spaces) === sp);
+};
 async function purge() {
   for (const r of expiredDone(items, S.keep, Date.now())) await remove(r.id);
 }
@@ -111,20 +123,26 @@ function highlight(text) {
   return text.split(new RegExp(`(${ws.map(escRe).join('|')})`, 'gi')).map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join('');
 }
 
+const openLists = new Set(); // reminders whose checklist is folded open in the list
 function rowHtml(r) {
   const td = today();
+  const [dn, tot] = progress(r.checklist);
+  const ws = words();
+  const open = tot && (openLists.has(r.id) || (ws.length && r.checklist.some((c) => ws.some((w) => c.text.toLowerCase().includes(w)))));
   const when = `${esc(dayLabel(r.date))}${r.time ? `, ${r.time}` : ''}`;
   const meta = [];
   if (r.doneAt || r.date < td) meta.push(`<span class="${r.doneAt ? '' : 'late'}">${when}</span>`);
   else if (r.time) meta.push(`<span class="${r.date === td && r.time < nowHM() ? 'late' : ''}">${I.clock}${r.time}</span>`);
   else meta.push(`<span>${esc(t('anyTime'))}</span>`);
+  if (tot) meta.push(`<button class="ckn${dn === tot ? ' full' : ''}" data-act="ck" aria-expanded="${!!open}" aria-label="${esc(t('checklist'))} ${dn}/${tot}">${I.list}${dn}/${tot}</button>`);
   if (r.audio.length) meta.push(`<span class="vn">${I.wave}${fmtDur(r.audio.reduce((s, a) => s + a.duration, 0))}</span>`);
   if (r.repeat !== 'none') meta.push(`<span>${I.repeat}${esc(t(r.repeat))}</span>`);
   const action = t(r.doneAt ? 'restore' : 'done');
   return `<div class="row-wrap${r.doneAt ? ' done' : ''}" data-id="${esc(r.id)}">
 <div class="swipe-bg" aria-hidden="true"><span class="act-del">${I.trash}${esc(t('delete'))}</span><span class="act-done">${I.check}${esc(action)}</span></div>
 <div class="row"><button class="check${r.doneAt ? ' on' : ''}" aria-label="${esc(t(r.doneAt ? 'restore' : 'markDone'))}"><span>${r.doneAt ? I.check : ''}</span></button>
-<div class="body"><p class="title">${highlight(r.text.trim() || t('voiceNote'))}</p><p class="meta">${meta.join('')}</p></div>${r.priority ? pdot(r.priority, `${t('priority')}: ${t(PRIO[r.priority])}`) : ''}</div></div>`;
+<div class="body"><p class="title">${highlight(r.text.trim() || t(tot ? 'checklist' : 'voiceNote'))}</p><p class="meta">${meta.join('')}</p>${open ? `<div class="ck-list">${r.checklist.map((c) =>
+  `<button class="ck-li${c.done ? ' done' : ''}" data-ck="${esc(c.id)}" aria-pressed="${c.done}"><span class="ck-box">${I.check}</span><span>${highlight(c.text)}</span></button>`).join('')}</div>` : ''}</div>${r.priority ? pdot(r.priority, `${t('priority')}: ${t(PRIO[r.priority])}`) : ''}</div></div>`;
 }
 
 const section = (title, cls, list) =>
@@ -146,10 +164,13 @@ function backupNudge() {
 const upGroups = (list) => groupUpcoming(list, today()).map((g) => section(groupTitle(g.key), g.key === 'overdue' ? 'overdue' : '', g.items)).join('');
 
 function render() {
+  renderSpaces();
   const ws = words();
-  const match = (r) => ws.every((w) => r.text.toLowerCase().includes(w));
-  const up = items.filter((r) => !r.doneAt);
-  const done = items.filter((r) => r.doneAt).sort((a, b) => b.doneAt - a.doneAt);
+  const hay = (r) => [r.text, ...(r.checklist || []).map((c) => c.text)].join('\n').toLowerCase();
+  const match = (r) => ws.every((w) => hay(r).includes(w));
+  const mine = items.filter(inSpace);
+  const up = mine.filter((r) => !r.doneAt);
+  const done = mine.filter((r) => r.doneAt).sort((a, b) => b.doneAt - a.doneAt);
   $('#count-up').textContent = up.length || '';
   $('#count-done').textContent = done.length || '';
   $('#tab-up').setAttribute('aria-selected', String(tab === 'up'));
@@ -172,16 +193,18 @@ function render() {
   listEl.dispatchEvent(new Event('scroll')); // refresh the "more below" fade
 }
 
-async function toggleDone(id) {
+// before: the reminder as it was before the tap that finished it (undo goes back to that).
+async function toggleDone(id, before) {
   const r = items.find((x) => x.id === id);
   if (!r) return;
   if (r.doneAt) {
     await save({ ...r, doneAt: null });
     return render();
   }
-  const prev = structuredClone(r);
+  const prev = before || structuredClone(r);
   const nd = nextOccurrence(r.date, r.repeat, today());
   const next = nd && { ...prev, id: uuid(), date: nd, createdAt: Date.now() };
+  if (next?.checklist) next.checklist = next.checklist.map((c) => ({ ...c, done: false })); // a repeating list starts fresh
   if (next) { next.order = placeOrder(sectionOf(next), next.priority || 0); await save(next); }
   await save({ ...r, doneAt: Date.now(), repeat: 'none' }); // the repeat lives on in `next`
   render();
@@ -190,6 +213,92 @@ async function toggleDone(id) {
     await save(prev);
     render();
   });
+}
+
+// Tick one checklist item from the list; ticking the last one finishes the reminder.
+async function tickInList(id, cid) {
+  const r = items.find((x) => x.id === id);
+  if (!r?.checklist) return;
+  const before = structuredClone(r);
+  const checklist = tick(r.checklist, cid);
+  await save({ ...r, checklist });
+  const [d, n] = progress(checklist);
+  if (!r.doneAt && d === n) return toggleDone(id, before);
+  render();
+}
+
+/* ---------- workspaces ---------- */
+const spacesEl = $('#spaces');
+function renderSpaces() {
+  spacesEl.innerHTML = S.spaces.map((s) => `<button class="sp" data-sp="${esc(s.id)}" aria-pressed="${s === cur()}" style="--c: var(--c-${s.color})"><i></i><span>${esc(spaceName(s))}</span></button>`).join('')
+    + `<button class="sp add" data-act="add-space" aria-label="${esc(t('newSpace'))}">${I.add}</button>`;
+}
+spacesEl.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.act === 'add-space') return spaceDialog(null);
+  if (b.dataset.sp === cur().id) return spaceDialog(cur()); // tap the current one again to rename, recolour or delete it
+  S.space = b.dataset.sp;
+  saveSettings();
+  applyStatic();
+  render();
+  listEl.scrollTop = 0;
+  b.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+});
+
+function spaceDialog(sp) {
+  const root = $('#sheet-root');
+  let color = sp?.color || COLORS.find((c) => !S.spaces.some((s) => s.color === c)) || COLORS[0];
+  const box = openDialog(`<h2>${esc(t(sp ? 'editSpace' : 'newSpace'))}</h2>
+<input class="field" id="sp-name" maxlength="24" autocomplete="off" enterkeyhint="done" autocapitalize="sentences" placeholder="${esc(t('spaceName'))}" aria-label="${esc(t('spaceName'))}" value="${sp ? esc(spaceName(sp)) : ''}">
+<div class="swatches">${COLORS.map((c) => `<button data-c="${c}" aria-pressed="${c === color}" aria-label="${c}" style="--c: var(--c-${c})"></button>`).join('')}</div>
+<button class="opt ok" data-act="save">${esc(t(sp ? 'save' : 'create'))}</button>
+${sp && S.spaces.length > 1 ? `<button class="opt cancel del" data-act="del">${esc(t('deleteSpace'))}</button>` : ''}
+<button class="opt cancel" data-act="cancel">${esc(t('cancel'))}</button>`, 'space');
+  const input = box.querySelector('#sp-name');
+  setTimeout(() => input.focus(), 50);
+  const commit = () => {
+    const name = input.value.trim();
+    if (!name) return input.focus();
+    if (sp) {
+      if (name !== spaceName(sp)) sp.name = name; // untouched default names keep following the language
+      sp.color = color;
+    } else {
+      const s = { id: uuid(), name, color };
+      S.spaces.push(s);
+      S.space = s.id;
+    }
+    saveSettings();
+    closeDialog();
+    applyStatic();
+    render();
+  };
+  input.addEventListener('keydown', (e) => e.key === 'Enter' && commit());
+  root.onclick = async (e) => {
+    if (e.target.classList.contains('scrim')) return closeDialog();
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.c) {
+      color = b.dataset.c;
+      box.querySelectorAll('[data-c]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      return;
+    }
+    if (b.dataset.act === 'save') return commit();
+    if (b.dataset.act === 'cancel') return closeDialog();
+    if (b.dataset.act === 'del') {
+      const to = S.spaces.find((s) => s !== sp);
+      const moving = items.filter((r) => spaceOf(r, S.spaces) === sp.id);
+      const ok = await sheet({ title: t('deleteSpaceQ', { name: spaceName(sp) }),
+        message: moving.length ? t('deleteSpaceMsg', { n: moving.length, to: spaceName(to) }) : '', options: [{ label: t('delete'), kind: 'danger', value: true }] });
+      if (!ok) return;
+      for (const r of moving) await save({ ...r, space: to.id }); // nothing is deleted with a workspace
+      S.spaces = S.spaces.filter((s) => s !== sp);
+      if (S.space === sp.id) S.space = to.id;
+      saveSettings();
+      applyStatic();
+      render();
+    }
+  };
 }
 
 async function confirmDelete(id) {
@@ -328,6 +437,12 @@ listEl.addEventListener('click', (e) => {
   if (e.target.closest('[data-act=backup]')) return exportBackup();
   const wrap = e.target.closest('.row-wrap');
   if (!wrap || suppressClick) return;
+  const ck = e.target.closest('[data-ck]');
+  if (ck) return tickInList(wrap.dataset.id, ck.dataset.ck);
+  if (e.target.closest('[data-act=ck]')) {
+    if (!openLists.delete(wrap.dataset.id)) openLists.add(wrap.dataset.id);
+    return render();
+  }
   if (e.target.closest('.check')) toggleDone(wrap.dataset.id);
   else openEditor(items.find((r) => r.id === wrap.dataset.id));
 });
@@ -407,13 +522,15 @@ addEventListener('popstate', async () => {
 let ed = null;
 const edText = $('#ed-text');
 const edAudio = $('#ed-audio');
+const edCheck = $('#ed-check');
 
 function openEditor(r) {
-  ed = r ? structuredClone(r) : { id: uuid(), text: '', date: today(), time: null, repeat: 'none', priority: 0, audio: [], createdAt: Date.now(), doneAt: null };
+  ed = r ? structuredClone(r) : { id: uuid(), text: '', date: today(), time: null, repeat: 'none', priority: 0, audio: [], createdAt: Date.now(), doneAt: null, space: cur().id };
   edText.value = ed.text;
   setStatus(null);
   renderEditor();
   renderAudio();
+  renderChecklist();
   openScreen('editor');
 }
 
@@ -439,6 +556,63 @@ function renderAudio() {
   edAudio.dispatchEvent(new Event('scroll'));
 }
 
+// Checklist: one line per item. Enter starts the next item; Enter on an empty item ends the list.
+function renderChecklist(focusId, atStart) {
+  edCheck.innerHTML = (ed.checklist || []).map((c) => `<div class="ck${c.done ? ' done' : ''}" data-id="${esc(c.id)}">
+<button class="ck-box" aria-pressed="${c.done}" aria-label="${esc(t('markDone'))}">${I.check}</button>
+<textarea class="ck-text" rows="1" enterkeyhint="next" autocapitalize="sentences" aria-label="${esc(t('checklist'))}">${esc(c.text)}</textarea>
+<button class="ck-x" tabindex="-1" aria-label="${esc(t('removeItem'))}">${I.x}</button></div>`).join('');
+  const ta = focusId && edCheck.querySelector(`[data-id="${focusId}"] .ck-text`);
+  if (!ta) return;
+  ta.focus();
+  const at = atStart ? 0 : ta.value.length;
+  ta.setSelectionRange(at, at);
+}
+const ckIndex = (el) => ed.checklist.findIndex((c) => c.id === el.closest('.ck').dataset.id);
+function removeItem(i, focusPrev) {
+  ed.checklist.splice(i, 1);
+  const prev = ed.checklist[i - 1];
+  if (!ed.checklist.length) delete ed.checklist;
+  renderChecklist(focusPrev && prev?.id);
+  if (focusPrev && !prev) edText.focus();
+}
+// Enter arrives as a newline in the text (every keyboard does that); a pasted list splits the same way.
+edCheck.addEventListener('input', (e) => {
+  const ta = e.target.closest('.ck-text');
+  if (!ta) return;
+  const i = ckIndex(ta);
+  if (!ta.value.includes('\n')) { ed.checklist[i].text = ta.value; return; }
+  const [first, ...more] = ta.value.split('\n');
+  if (!first.trim() && !more.join('').trim()) { removeItem(i); document.activeElement?.blur(); return; } // Enter on an empty item: done listing
+  ed.checklist[i].text = first;
+  const added = more.map((text) => ({ id: uuid(), text, done: false }));
+  ed.checklist.splice(i + 1, 0, ...added);
+  renderChecklist(added.at(-1).id, true);
+});
+edCheck.addEventListener('keydown', (e) => {
+  const ta = e.target.closest('.ck-text');
+  if (ta && e.key === 'Backspace' && !ta.value) { e.preventDefault(); removeItem(ckIndex(ta), true); }
+});
+edCheck.addEventListener('pointerdown', (e) => e.target.closest('.ck-x, .ck-box') && e.preventDefault()); // keep the keyboard up
+edCheck.addEventListener('click', (e) => {
+  const b = e.target.closest('.ck-box, .ck-x');
+  if (!b) return;
+  const i = ckIndex(b);
+  if (b.classList.contains('ck-x')) return removeItem(i);
+  const id = ed.checklist[i].id;
+  ed.checklist = tick(ed.checklist, id);
+  renderChecklist();
+});
+$('#ed-check-add').onclick = () => {
+  ed.checklist ??= [];
+  const blank = ed.checklist.find((c) => !c.done && !c.text.trim());
+  if (blank) return renderChecklist(blank.id);
+  const c = { id: uuid(), text: '', done: false };
+  const at = ed.checklist.findIndex((x) => x.done);
+  ed.checklist.splice(at < 0 ? ed.checklist.length : at, 0, c);
+  renderChecklist(c.id);
+};
+
 // Resolves true when closed. On a failed save it stays open so nothing typed is lost.
 let closing = false;
 async function closeEditor() {
@@ -449,11 +623,15 @@ async function closeEditor() {
     await stopRecording();
     stopPlayer();
     ed.text = edText.value;
-    if (ed.text.trim() || ed.audio.length) {
+    if (ed.checklist) {
+      ed.checklist = ed.checklist.filter((c) => c.text.trim());
+      if (!ed.checklist.length) delete ed.checklist;
+    }
+    if (ed.text.trim() || ed.audio.length || ed.checklist) {
       // New, re-prioritised or moved to another day: goes to the top of its priority band there.
       const was = items.find((x) => x.id === ed.id);
       const td = today();
-      if (!was || (was.priority || 0) !== (ed.priority || 0) || bucket(was, td) !== bucket(ed, td)) ed.order = placeOrder(sectionOf(ed), ed.priority || 0);
+      if (!was || (was.priority || 0) !== (ed.priority || 0) || bucket(was, td) !== bucket(ed, td) || spaceOf(was, S.spaces) !== spaceOf(ed, S.spaces)) ed.order = placeOrder(sectionOf(ed), ed.priority || 0);
       await save(ed);
     }
     screens.editor.hidden = true;
@@ -511,6 +689,8 @@ function detailsSheet() {
 <h3>${esc(t('time'))}</h3><div class="seg"><button data-act="time" aria-expanded="${ui.open === 'time'}" aria-pressed="${!!ed.time}">${I.clock}<span class="tv">${esc(ed.time || t('addTime'))}</span></button>${ed.time ? `<button class="x" data-act="notime" aria-label="${esc(t('clearTime'))}">${I.x}</button>` : ''}</div>
 <h3>${esc(t('repeat'))}</h3>${seg('repeat', ['none', 'daily', 'weekly', 'monthly'].map((k) => [t(k), k]))}</div>
 <h3>${esc(t('priority'))}</h3>${seg('priority', [['', 0, `<span class="pnone">${I.x}</span>`, t('noPriority')], ...[1, 2, 3].map((p) => [t(PRIO[p]), p, pdot(p)])], 'prio')}</div>
+${S.spaces.length > 1 ? `<h3>${esc(t('space'))}</h3><div class="sp-row">${S.spaces.map((s) =>
+  `<button class="sp" data-space="${esc(s.id)}" aria-pressed="${spaceOf(ed, S.spaces) === s.id}" style="--c: var(--c-${s.color})"><i></i><span>${esc(spaceName(s))}</span></button>`).join('')}</div>` : ''}
 <button class="opt ok" data-act="ok">${esc(t('ok'))}</button>`;
     pop.hidden = !ui.open;
     if (!ui.open) return void (pop.innerHTML = '');
@@ -593,7 +773,8 @@ function detailsSheet() {
     if (!b) return;
     const act = b.dataset.act;
     if (act === 'ok') return closeDialog();
-    if (b.dataset.day) { ed.date = b.dataset.day; ui.open = null; }
+    if (b.dataset.space) ed.space = b.dataset.space;
+    else if (b.dataset.day) { ed.date = b.dataset.day; ui.open = null; }
     else if (act === 'prev' || act === 'next') ui.month = addMonths(ui.month, act === 'next' ? 1 : -1);
     else if (act === 'cal') { ui.open = ui.open === 'cal' ? null : 'cal'; ui.month = ed.date.slice(0, 7); }
     else if (act === 'time') {
@@ -835,7 +1016,7 @@ function toB64(buf) {
 const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
 
 async function exportBackup() {
-  const data = { app: 'reminders', version: 1, exportedAt: new Date().toISOString(),
+  const data = { app: 'reminders', version: 1, exportedAt: new Date().toISOString(), spaces: S.spaces,
     items: items.map((r) => ({ ...r, audio: r.audio.map((a) => ({ ...a, data: toB64(a.data) })) })) };
   const file = new File([JSON.stringify(data)], `reminders-backup-${today()}.json`, { type: 'application/json' });
   if (navigator.canShare?.({ files: [file] })) {
@@ -866,6 +1047,9 @@ async function importBackup(file) {
       priority: [1, 2, 3].includes(r.priority) ? r.priority : 0,
       ...(Number.isFinite(r.order) && { order: r.order }), // older backups have none: load() adds it
       createdAt: Number(r.createdAt) || Date.now(), doneAt: Number(r.doneAt) || null,
+      ...(typeof r.space === 'string' && { space: r.space }), // missing or unknown: shows in the first workspace
+      ...(Array.isArray(r.checklist) && { checklist: r.checklist.filter((c) => typeof c?.text === 'string')
+        .map((c) => ({ id: String(c.id || uuid()), text: c.text, done: !!c.done })).sort((a, b) => a.done - b.done) }),
       audio: (r.audio || []).map((a) => ({ id: String(a.id), mime: String(a.mime), duration: Number(a.duration) || 0, data: fromB64(a.data),
         ...(Array.isArray(a.peaks) && { peaks: a.peaks.slice(0, 40).map((v) => Math.min(1, Math.max(0, Number(v) || 0))) }) })),
     }));
@@ -873,6 +1057,11 @@ async function importBackup(file) {
   const ok = await sheet({ title: t('import'), message: t('importConfirm', { n: list.length }), options: [{ label: t('importBtn'), value: true }] });
   if (!ok) return;
   await db.putMany(list);
+  for (const s of Array.isArray(data.spaces) ? data.spaces : []) { // workspaces this phone doesn't have yet
+    if (typeof s?.id !== 'string' || S.spaces.some((x) => x.id === s.id)) continue;
+    S.spaces.push({ id: s.id, name: typeof s.name === 'string' ? s.name.slice(0, 24) : null, color: COLORS.includes(s.color) ? s.color : COLORS[0] });
+  }
+  saveSettings();
   await load();
   render();
   updateSettingsInfo();
@@ -924,7 +1113,7 @@ function toast(text, action, onAction) {
 /* ---------- start ---------- */
 document.addEventListener('visibilitychange', () => {
   // iOS may kill a backgrounded app: keep the open draft.
-  if (document.hidden && ed && (edText.value.trim() || ed.audio.length)) save({ ...ed, text: edText.value });
+  if (document.hidden && ed && (edText.value.trim() || ed.audio.length || ed.checklist?.length)) save({ ...ed, text: edText.value });
   if (!document.hidden) { applyStatic(); render(); }
 });
 

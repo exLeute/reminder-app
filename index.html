@@ -13,6 +13,10 @@
     try { th = JSON.parse(localStorage.getItem('settings') || '{}').theme || th; } catch (e) {}
     var dark = th === 'dark' || (th === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
     if (th !== 'system') document.documentElement.dataset.theme = th;
+    try { // the open workspace's accent colour, before first paint
+      var st = JSON.parse(localStorage.getItem('settings') || '{}'), sp = (st.spaces || []).filter(function (s) { return s.id === st.space; })[0] || (st.spaces || [])[0];
+      if (sp) document.documentElement.dataset.accent = sp.color;
+    } catch (e) {}
     document.querySelector('meta[name=theme-color]').content = dark ? '#000000' : '#F2F2F7';
     // Android: the keyboard slides over the app (its own background shows behind it) instead of
     // resizing the window, which flashed the window colour. Screens shrink via env(keyboard-inset-height).
@@ -38,6 +42,7 @@
     <h1 class="day" id="today-label"></h1>
     <button class="round" id="btn-settings" data-icon="settings" data-i18n-aria="settings"></button>
   </header>
+  <nav class="spaces" id="spaces" data-i18n-aria="spaces"></nav>
   <div class="searchrow">
     <label class="searchbar">
       <span data-icon="search"></span>
@@ -68,13 +73,15 @@
   </header>
   <div class="ed-body scroller">
     <textarea class="text" id="ed-text" autocapitalize="sentences" data-i18n-ph="placeholder" data-i18n-aria="text"></textarea>
+    <div id="ed-check" class="checklist"></div>
     <div id="ed-audio" class="scroller"></div>
   </div>
   <div class="voice live" id="ed-live" hidden><span class="rec-dot" aria-hidden="true"></span><div class="bars" aria-hidden="true"></div><span class="dur" id="ed-live-time" aria-live="off">0:00</span></div>
   <p class="status" id="ed-status" aria-live="polite" hidden></p>
   <footer class="actions">
-    <button class="act" id="ed-dictate"><span class="ic" data-icon="mic"></span><span class="off" data-i18n="dictate"></span><span class="on" data-i18n="stop"></span></button>
-    <button class="act" id="ed-record" data-i18n-aria="record"><span class="ic"><i class="dot"></i></span><span class="off" data-i18n="recordShort"></span><span class="on" data-i18n="stop"></span></button>
+    <button class="act" id="ed-check-add" data-i18n-aria="checklist"><span class="ic" data-icon="list"></span></button>
+    <button class="act" id="ed-dictate" data-i18n-aria="dictate"><span class="ic" data-icon="mic"></span></button>
+    <button class="act" id="ed-record" data-i18n-aria="record"><span class="ic rec"><i class="dot"></i></span></button>
   </footer>
 </section>
 
