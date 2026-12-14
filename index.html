@@ -63,13 +63,14 @@
 <section id="editor" class="screen editor" hidden>
   <header class="bar">
     <button class="round" id="ed-back" data-icon="back" data-i18n-aria="back"></button>
-    <button class="meta-pill" id="ed-meta" data-i18n-aria="details"><span class="cal" data-icon="cal"></span><span id="ed-meta-label"></span><span class="rep" id="ed-meta-rep" data-icon="repeat" hidden></span><span class="tl" id="ed-meta-tl" data-p="0" aria-hidden="true" hidden><i></i><i></i><i></i></span></button>
+    <button class="meta-pill" id="ed-meta" data-i18n-aria="details"><span class="cal" data-icon="cal"></span><span id="ed-meta-label"></span><span class="rep" id="ed-meta-rep" data-icon="repeat" hidden></span><span class="pdot" id="ed-meta-p" data-p="0" aria-hidden="true" hidden></span></button>
     <button class="primary" id="ed-save" data-i18n="save"></button>
   </header>
   <div class="ed-body scroller">
     <textarea class="text" id="ed-text" autocapitalize="sentences" data-i18n-ph="placeholder" data-i18n-aria="text"></textarea>
-    <div id="ed-audio"></div>
+    <div id="ed-audio" class="scroller"></div>
   </div>
+  <div class="voice live" id="ed-live" hidden><span class="rec-dot" aria-hidden="true"></span><div class="bars" aria-hidden="true"></div><span class="dur" id="ed-live-time" aria-live="off">0:00</span></div>
   <p class="status" id="ed-status" aria-live="polite" hidden></p>
   <footer class="actions">
     <button class="act" id="ed-dictate"><span class="ic" data-icon="mic"></span><span class="off" data-i18n="dictate"></span><span class="on" data-i18n="stop"></span></button>

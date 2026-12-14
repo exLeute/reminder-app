@@ -1,4 +1,4 @@
-import { isoDate, parseIso, addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, bucket, between, placeOrder, addMissingOrders } from './logic.js';
+import { isoDate, parseIso, addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, bucket, between, placeOrder, addMissingOrders, peaksOf } from './logic.js';
 import * as db from './db.js';
 import { strings } from './i18n.js';
 
@@ -61,13 +61,18 @@ function applyStatic() {
 // Android colours its status bar from theme-color: keep it equal to whatever screen is on top.
 function syncBars() {
   const top = [screens.editor, screens.settings].find((el) => !el.hidden) || $('#list');
-  $('meta[name=theme-color]').content = getComputedStyle(top).backgroundColor;
+  let c = getComputedStyle(top).backgroundColor;
+  if ($('#sheet-root').firstChild) { // a dialog's 40% black scrim is up: dim the status bar the same way
+    const [r, g, b] = c.match(/\d+/g).map(Number);
+    c = `rgb(${Math.round(r * 0.6)}, ${Math.round(g * 0.6)}, ${Math.round(b * 0.6)})`;
+  }
+  $('meta[name=theme-color]').content = c;
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyStatic);
 
 const PRIO = ['', 'low', 'medium', 'high'];
-// Priority as a little traffic light: red = high, amber = medium, green = low.
-const tl = (p, label) => `<span class="tl" data-p="${p || 0}" ${label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true"'}><i></i><i></i><i></i></span>`;
+// Priority is one coloured dot: green = low, amber = medium, red = high.
+const pdot = (p, label) => `<span class="pdot" data-p="${p || 0}" ${label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true"'}></span>`;
 
 /* ---------- data ---------- */
 let items = [];
@@ -118,7 +123,7 @@ function rowHtml(r) {
   return `<div class="row-wrap${r.doneAt ? ' done' : ''}" data-id="${esc(r.id)}">
 <div class="swipe-bg" aria-hidden="true"><span class="act-del">${I.trash}${esc(t('delete'))}</span><span class="act-done">${I.check}${esc(action)}</span></div>
 <div class="row"><button class="check${r.doneAt ? ' on' : ''}" aria-label="${esc(t(r.doneAt ? 'restore' : 'markDone'))}"><span>${r.doneAt ? I.check : ''}</span></button>
-<div class="body"><p class="title">${highlight(r.text.trim() || t('voiceNote'))}</p><p class="meta">${meta.join('')}</p></div>${r.priority ? tl(r.priority, `${t('priority')}: ${t(PRIO[r.priority])}`) : ''}</div></div>`;
+<div class="body"><p class="title">${highlight(r.text.trim() || t('voiceNote'))}</p><p class="meta">${meta.join('')}</p></div>${r.priority ? pdot(r.priority, `${t('priority')}: ${t(PRIO[r.priority])}`) : ''}</div></div>`;
 }
 
 const section = (title, cls, list) =>
@@ -382,7 +387,7 @@ function openScreen(name) {
   syncBars();
 }
 addEventListener('popstate', async () => {
-  $('#sheet-root').innerHTML = '';
+  closeDialog();
   if (!screens.editor.hidden && !(await closeEditor())) return;
   screens.settings.hidden = true;
   syncBars();
@@ -408,17 +413,21 @@ function renderEditor() {
   $('#ed-meta-label').textContent = `${dayLabel(ed.date)}${ed.time ? ` · ${ed.time}` : ''}`;
   $('#ed-meta').classList.toggle('late', !ed.doneAt && ed.date < today());
   $('#ed-meta-rep').hidden = ed.repeat === 'none';
-  $('#ed-meta-tl').hidden = !p;
-  $('#ed-meta-tl').dataset.p = p;
+  $('#ed-meta-p').hidden = !p;
+  $('#ed-meta-p').dataset.p = p;
 }
 
-const bars = (id) => Array.from({ length: 64 }, (_, i) => `<i style="height:${6 + ((id.charCodeAt(i % id.length) * (i + 7)) % 20)}px"></i>`).join('');
+// Waveform: the real shape when recorded with peaks, a stable made-up one for older voice notes.
+const PEAKS = 40;
+const barH = (v) => `${Math.round(4 + v * 22)}px`;
+const bars = (a) => Array.from({ length: PEAKS }, (_, i) =>
+  `<i style="height:${barH(a.peaks ? a.peaks[i] ?? 0 : ((a.id.charCodeAt(i % a.id.length) * (i + 7)) % 20) / 20)}"></i>`).join('');
 function renderAudio() {
   stopPlayer();
   edAudio.innerHTML = ed.audio.map((a) => `<div class="voice" data-id="${esc(a.id)}">
-<button class="play" aria-label="${esc(t('play'))}">${I.play}</button><div class="bars" aria-hidden="true">${bars(a.id)}</div>
+<button class="play" aria-label="${esc(t('play'))}">${I.play}</button><div class="bars" aria-hidden="true">${bars(a)}</div>
 <span class="dur">${fmtDur(a.duration)}</span><button class="x" aria-label="${esc(t('deleteVoice'))}">${I.x}</button></div>`).join('');
-  edAudio.parentElement.dispatchEvent(new Event('scroll'));
+  edAudio.dispatchEvent(new Event('scroll'));
 }
 
 // Resolves true when closed. On a failed save it stays open so nothing typed is lost.
@@ -459,26 +468,26 @@ function detailsSheet() {
   const root = $('#sheet-root');
   const td = today();
   const quick = [[t('today'), td], [t('tomorrow'), addDays(td, 1)], [fmt(nextMonday(td), { weekday: 'short', day: 'numeric' }), nextMonday(td)]];
-  const seg = (k, opts, cls = '') => `<div class="seg ${cls}" data-k="${k}">${opts.map(([label, v, pre = '']) =>
-    `<button data-v="${esc(v)}" aria-pressed="${String(ed[k] ?? 0) === String(v)}">${pre}<span>${esc(label)}</span></button>`).join('')}`;
+  const seg = (k, opts, cls = '') => `<div class="seg ${cls}" data-k="${k}">${opts.map(([label, v, pre = '', aria = '']) =>
+    `<button data-v="${esc(v)}" aria-pressed="${String(ed[k] ?? 0) === String(v)}"${aria ? ` aria-label="${esc(aria)}"` : ''}>${pre}${label ? `<span>${esc(label)}</span>` : ''}</button>`).join('')}`;
+  const box = openDialog('', 'details');
+  box.setAttribute('aria-label', t('details'));
   const draw = () => {
     const other = !quick.some(([, v]) => v === ed.date);
-    root.innerHTML = `<div class="scrim"></div><div class="sheet details" role="dialog" aria-modal="true" aria-label="${esc(t('details'))}">
-<h3>${esc(t('date'))}</h3>${seg('date', quick)}
+    box.innerHTML = `<h3>${esc(t('date'))}</h3>${seg('date', quick)}
 <label class="${other ? 'on' : ''}">${I.cal}<span>${esc(other ? fmt(ed.date, { day: 'numeric', month: 'short' }) : t('otherDate'))}</span><input type="date" value="${ed.date}" aria-label="${esc(t('pickDate'))}"></label></div>
 <h3>${esc(t('time'))}</h3><div class="seg"><label class="${ed.time ? 'on' : ''}">${I.clock}<span>${esc(ed.time || t('addTime'))}</span><input type="time" value="${ed.time || ''}" aria-label="${esc(t('addTime'))}"></label>${ed.time ? `<button class="x" data-act="notime" aria-label="${esc(t('clearTime'))}">${I.x}</button>` : ''}</div>
 <h3>${esc(t('repeat'))}</h3>${seg('repeat', ['none', 'daily', 'weekly', 'monthly'].map((k) => [t(k), k]))}</div>
-<h3>${esc(t('priority'))}</h3>${seg('priority', [0, 1, 2, 3].map((p) => [t(p ? PRIO[p] : 'noPriority'), p, tl(p)]), 'prio')}</div>
-<button class="opt ok" data-act="ok">${esc(t('ok'))}</button></div>`;
+<h3>${esc(t('priority'))}</h3>${seg('priority', [['', 0, `<span class="pnone">${I.x}</span>`, t('noPriority')], ...[1, 2, 3].map((p) => [t(PRIO[p]), p, pdot(p)])], 'prio')}</div>
+<button class="opt ok" data-act="ok">${esc(t('ok'))}</button>`;
   };
-  const close = () => { root.innerHTML = ''; root.onclick = root.onchange = null; };
   const changed = () => { draw(); renderEditor(); };
   root.onclick = (e) => {
-    if (e.target.classList.contains('scrim')) return close();
+    if (e.target.classList.contains('scrim')) return closeDialog();
     if (e.target.matches('input')) { try { e.target.showPicker(); } catch {} return; }
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.act === 'ok') return close();
+    if (b.dataset.act === 'ok') return closeDialog();
     if (b.dataset.act === 'notime') ed.time = null;
     else { const k = b.parentElement.dataset.k; ed[k] = k === 'priority' ? Number(b.dataset.v) : b.dataset.v; }
     changed();
@@ -532,29 +541,69 @@ function toggleDictation() {
 
 /* voice notes */
 let recording = null;
+const liveEl = $('#ed-live');
+liveEl.querySelector('.bars').innerHTML = '<i></i>'.repeat(PEAKS);
 async function startRecording() {
   if (recording || !ed) return;
   if (!window.MediaRecorder) return toast(t('noRecorder'));
   stopDictation();
+  stopPlayer();
+  // Claimed before the mic opens, so a second tap stops this one instead of starting another recorder.
+  const rec = recording = { starting: true };
+  $('#ed-record').classList.add('on');
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast(t('micDenied')); }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    if (recording === rec) { recording = null; $('#ed-record').classList.remove('on'); }
+    return toast(t('micDenied'));
+  }
+  if (recording !== rec) { stream.getTracks().forEach((tr) => tr.stop()); return; } // stopped while the mic was opening
   const mr = new MediaRecorder(stream);
-  const chunks = [];
+  const chunks = [], levels = [];
   const started = Date.now();
   const target = ed;
+  let ac, an, buf; // live level meter; recording works without it
+  try {
+    ac = new AudioContext();
+    an = ac.createAnalyser();
+    an.fftSize = 1024;
+    buf = new Float32Array(an.fftSize);
+    ac.createMediaStreamSource(stream).connect(an);
+    ac.resume();
+  } catch { an = null; }
   mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  const done = new Promise((resolve) => (mr.onstop = async () => {
+  rec.done = new Promise((resolve) => (mr.onstop = async () => {
     stream.getTracks().forEach((tr) => tr.stop());
+    ac?.close();
+    const secs = (Date.now() - started) / 1000;
     const blob = new Blob(chunks, { type: mr.mimeType || 'audio/mp4' });
-    if (blob.size) target.audio.push({ id: uuid(), mime: blob.type, data: await blob.arrayBuffer(), duration: Math.max(1, Math.round((Date.now() - started) / 1000)) });
+    // Under a second is an accidental tap: don't keep an empty voice note.
+    if (blob.size && secs >= 1) {
+      const a = { id: uuid(), mime: blob.type, data: await blob.arrayBuffer(), duration: Math.round(secs) };
+      const peaks = peaksOf(levels, PEAKS);
+      if (peaks) a.peaks = peaks;
+      target.audio.push(a);
+    }
     if (ed === target) renderAudio();
     resolve();
   }));
-  const tick = () => setStatus(`<span class="pulse"></span>${esc(t('recording'))} ${fmtDur(Math.round((Date.now() - started) / 1000))}`);
+  const live = liveEl.querySelectorAll('.bars i');
+  const tick = () => {
+    if (an) {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const x of buf) sum += x * x;
+      levels.push(Math.min(1, Math.sqrt(sum / buf.length) * 5));
+    }
+    const recent = levels.slice(-live.length), pad = live.length - recent.length; // newest on the right
+    live.forEach((b, i) => (b.style.height = barH(recent[i - pad] ?? 0)));
+    $('#ed-live-time').textContent = fmtDur(Math.floor((Date.now() - started) / 1000));
+  };
+  Object.assign(rec, { starting: false, mr, timer: setInterval(tick, 80) });
   tick();
-  recording = { mr, done, timer: setInterval(tick, 500) };
+  liveEl.hidden = false;
   mr.start();
-  $('#ed-record').classList.add('on');
 }
 async function stopRecording() {
   if (!recording) return;
@@ -562,21 +611,41 @@ async function stopRecording() {
   recording = null;
   clearInterval(r.timer);
   $('#ed-record').classList.remove('on');
-  setStatus(null);
+  liveEl.hidden = true;
+  if (r.starting) return; // the mic never opened; startRecording releases it
   r.mr.stop();
   await r.done;
 }
 $('#ed-record').onclick = () => (recording ? stopRecording() : startRecording());
 
+// Player: play/pause keeps the position; drag along the waveform to scrub.
 let player = null;
+const paint = (el, f) => el.querySelectorAll('.bars i').forEach((b, i, all) => b.classList.toggle('past', (i + 0.5) / all.length < f));
 function stopPlayer() {
   if (!player) return;
-  player.audio.pause();
-  URL.revokeObjectURL(player.audio.src);
-  player.el.querySelector('.play').innerHTML = I.play;
-  player.el.querySelectorAll('.bars i').forEach((b) => b.classList.remove('past'));
+  const { audio, el, a } = player;
   player = null;
+  audio.pause();
+  URL.revokeObjectURL(audio.src);
+  el.querySelector('.play').innerHTML = I.play;
+  el.querySelector('.dur').textContent = fmtDur(a.duration);
+  paint(el, 0);
 }
+function startPlayer(a, el) {
+  stopPlayer();
+  const audio = new Audio(URL.createObjectURL(new Blob([a.data], { type: a.mime })));
+  const p = player = { audio, el, a, dur: () => (isFinite(audio.duration) && audio.duration) || a.duration };
+  audio.ontimeupdate = () => {
+    if (p.scrubbing) return;
+    paint(el, audio.currentTime / p.dur());
+    el.querySelector('.dur').textContent = fmtDur(Math.floor(audio.currentTime));
+  };
+  audio.onplay = () => (el.querySelector('.play').innerHTML = I.pause);
+  audio.onpause = () => (el.querySelector('.play').innerHTML = I.play);
+  audio.onended = stopPlayer;
+  return p;
+}
+const play = (p) => p.audio.play().catch((err) => err.name !== 'AbortError' && player === p && stopPlayer()); // unplayable: reset
 edAudio.addEventListener('click', async (e) => {
   const el = e.target.closest('.voice');
   if (!el) return;
@@ -588,34 +657,35 @@ edAudio.addEventListener('click', async (e) => {
     }
     return;
   }
-  const bar = e.target.closest('.bars');
-  if (bar) { // tap on the waveform: jump there (and play)
-    if (player?.el !== el) startPlayer(a, el);
-    const rect = bar.getBoundingClientRect();
-    const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const dur = isFinite(player.audio.duration) ? player.audio.duration : a.duration;
-    player.audio.currentTime = frac * dur;
-    return;
-  }
   if (!e.target.closest('.play')) return;
-  const same = player?.el === el;
-  stopPlayer();
-  if (!same) startPlayer(a, el);
+  if (player?.el !== el) return play(startPlayer(a, el));
+  if (player.audio.paused) play(player); else player.audio.pause();
 });
-
-function startPlayer(a, el) {
-  stopPlayer();
-  const audio = new Audio(URL.createObjectURL(new Blob([a.data], { type: a.mime })));
-  player = { audio, el };
-  el.querySelector('.play').innerHTML = I.pause;
-  const bs = el.querySelectorAll('.bars i');
-  audio.ontimeupdate = () => {
-    const p = audio.currentTime / (isFinite(audio.duration) ? audio.duration : a.duration);
-    bs.forEach((b, i) => b.classList.toggle('past', i / bs.length < p));
+edAudio.addEventListener('pointerdown', (e) => {
+  const bar = e.target.closest('.bars');
+  if (!bar || e.button !== 0) return;
+  const el = bar.closest('.voice');
+  const p = player?.el === el ? player : startPlayer(ed.audio.find((x) => x.id === el.dataset.id), el);
+  p.scrubbing = true;
+  p.audio.pause();
+  let f = 0;
+  const seek = (ev) => {
+    const r = bar.getBoundingClientRect();
+    f = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+    paint(el, f);
+    el.querySelector('.dur').textContent = fmtDur(Math.floor(f * p.dur()));
   };
-  audio.onended = stopPlayer;
-  audio.play().catch((err) => err.name !== 'AbortError' && player?.audio === audio && stopPlayer()); // unplayable file: reset the button
-}
+  seek(e);
+  try { bar.setPointerCapture(e.pointerId); } catch {}
+  bar.onpointermove = seek;
+  bar.onpointerup = bar.onpointercancel = (ev) => {
+    bar.onpointermove = bar.onpointerup = bar.onpointercancel = null;
+    p.scrubbing = false;
+    if (player !== p) return;
+    p.audio.currentTime = f * p.dur();
+    if (ev.type === 'pointerup') play(p); // carry on from where the finger let go
+  };
+});
 
 /* ---------- settings ---------- */
 $('#st-back').onclick = () => history.back();
@@ -684,7 +754,8 @@ async function importBackup(file) {
       priority: [1, 2, 3].includes(r.priority) ? r.priority : 0,
       ...(Number.isFinite(r.order) && { order: r.order }), // older backups have none: load() adds it
       createdAt: Number(r.createdAt) || Date.now(), doneAt: Number(r.doneAt) || null,
-      audio: (r.audio || []).map((a) => ({ id: String(a.id), mime: String(a.mime), duration: Number(a.duration) || 0, data: fromB64(a.data) })),
+      audio: (r.audio || []).map((a) => ({ id: String(a.id), mime: String(a.mime), duration: Number(a.duration) || 0, data: fromB64(a.data),
+        ...(Array.isArray(a.peaks) && { peaks: a.peaks.slice(0, 40).map((v) => Math.min(1, Math.max(0, Number(v) || 0))) }) })),
     }));
   } catch { return toast(t('badFile')); }
   const ok = await sheet({ title: t('import'), message: t('importConfirm', { n: list.length }), options: [{ label: t('importBtn'), value: true }] });
@@ -697,16 +768,30 @@ async function importBackup(file) {
 }
 
 /* ---------- sheet & toast ---------- */
+// Centred dialog over a dimmed screen (no animation). The status bar dims along with it.
+function openDialog(html, cls = '') {
+  const root = $('#sheet-root');
+  root.innerHTML = `<div class="scrim"></div><div class="sheet ${cls}" role="dialog" aria-modal="true">${html}</div>`;
+  syncBars();
+  return root.lastElementChild;
+}
+function closeDialog() {
+  const root = $('#sheet-root');
+  if (!root.firstChild) return;
+  root.innerHTML = '';
+  root.onclick = root.onchange = null;
+  syncBars();
+}
+
 function sheet({ title, message, options }) {
   return new Promise((resolve) => {
     const root = $('#sheet-root');
-    root.innerHTML = `<div class="scrim"></div><div class="sheet" role="dialog" aria-modal="true">
-${title ? `<h2>${esc(title)}</h2>` : ''}${message ? `<p>${esc(message)}</p>` : ''}
+    openDialog(`${title ? `<h2>${esc(title)}</h2>` : ''}${message ? `<p>${esc(message)}</p>` : ''}
 ${options.map((o, i) => (o.input
     ? `<label class="opt">${esc(o.label)}<input type="${o.input}" value="${esc(o.value || '')}" aria-label="${esc(o.label)}"></label>`
     : `<button class="opt ${o.kind || ''}" data-i="${i}"><b>${o.icon || ''}${esc(o.label)}</b>${o.hint ? `<span>${esc(o.hint)}</span>` : ''}</button>`)).join('')}
-<button class="opt cancel" data-i="-1">${esc(t('cancel'))}</button></div>`;
-    const done = (v) => { root.innerHTML = ''; root.onclick = root.onchange = null; resolve(v); };
+<button class="opt cancel" data-i="-1">${esc(t('cancel'))}</button>`);
+    const done = (v) => { closeDialog(); resolve(v); };
     root.onclick = (e) => {
       if (e.target.classList.contains('scrim')) return done(null);
       if (e.target.matches('input')) { try { e.target.showPicker(); } catch {} return; }

@@ -79,5 +79,16 @@ export function groupUpcoming(list, today) {
   return [...groups].map(([key, items]) => ({ key, items }));
 }
 
+// Live mic levels (0-1, one per tick) -> n bar heights for the waveform, scaled so the loudest is 1.
+export function peaksOf(levels, n = 40) {
+  if (!levels.length) return null;
+  const out = Array.from({ length: n }, (_, i) => {
+    const a = Math.floor((i * levels.length) / n);
+    return Math.max(0, ...levels.slice(a, Math.max(a + 1, Math.floor(((i + 1) * levels.length) / n))));
+  });
+  const max = Math.max(...out) || 1;
+  return out.map((v) => Math.round((v / max) * 100) / 100);
+}
+
 export const expiredDone = (list, keepDays, now) =>
   keepDays > 0 ? list.filter((r) => r.doneAt && now - r.doneAt > keepDays * 864e5) : [];

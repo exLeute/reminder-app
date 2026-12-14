@@ -1,6 +1,6 @@
 // Run: node test/logic.test.mjs
 import assert from 'node:assert/strict';
-import { addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, between, placeOrder, addMissingOrders } from '../logic.js';
+import { addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, between, placeOrder, addMissingOrders, peaksOf } from '../logic.js';
 
 assert.equal(addDays('2026-12-31', 1), '2027-01-01');
 assert.equal(nextMonday('2026-12-12'), '2026-12-14'); // Sat -> Mon
@@ -46,6 +46,11 @@ assert.equal(placeOrder([p(1, 3, 1)], 0), 2); // nothing lower: at the end
 assert.equal(placeOrder([], 2), 0);
 // A high one dragged to the bottom stays there; a new medium still goes above the first regular one.
 assert.equal(placeOrder([p(1, 0, 1), p(2, 3, 2)], 2), 0);
+
+assert.equal(peaksOf([]), null);
+assert.deepEqual(peaksOf([0.1, 0.2, 0.4, 0.2], 2), [0.5, 1]);       // max per chunk, loudest = 1
+assert.equal(peaksOf([0.3], 40).length, 40);                        // shorter than the bar count still fills it
+assert.deepEqual(peaksOf([0, 0, 0], 3), [0, 0, 0]);                 // silence doesn't divide by zero
 
 const now = Date.UTC(2026, 11, 12);
 const done = [{ doneAt: now - 31 * 864e5 }, { doneAt: now - 5 * 864e5 }, { doneAt: null }];
