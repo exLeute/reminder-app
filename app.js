@@ -1,4 +1,4 @@
-import { isoDate, parseIso, addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone } from './logic.js';
+import { isoDate, parseIso, addDays, nextMonday, nextOccurrence, groupUpcoming, expiredDone, bucket, between, placeOrder, addMissingOrders } from './logic.js';
 import * as db from './db.js';
 import { strings } from './i18n.js';
 
@@ -19,7 +19,6 @@ const I = {
   cal: svg('<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4"/>', 2.2),
   check: svg('<path d="M5 12l5 5 9-10"/>', 2.8),
   trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
-  flag: svg('<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>', 2.2),
   xfill: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="var(--bg)" stroke-width="2.2" stroke-linecap="round"/></svg>',
   play: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z" fill="currentColor"/></svg>',
   pause: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M7 5h3v14H7zM14 5h3v14h-3z" fill="currentColor"/></svg>',
@@ -66,7 +65,8 @@ function syncBars() {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyStatic);
 
 const PRIO = ['', 'low', 'medium', 'high'];
-const prioMarks = (p) => (p ? `<span class="prio p${p}" aria-label="${esc(t(PRIO[p]))}">${'!'.repeat(p)}</span>` : '');
+// Priority as a little traffic light: red = high, amber = medium, green = low.
+const tl = (p, label) => `<span class="tl" data-p="${p || 0}" ${label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true"'}><i></i><i></i><i></i></span>`;
 
 /* ---------- data ---------- */
 let items = [];
@@ -80,6 +80,14 @@ async function remove(id) {
   await db.del(id);
   items = items.filter((r) => r.id !== id);
 }
+// Reminders saved before manual ordering get an order that keeps how they were sorted.
+async function load() {
+  items = await db.all();
+  const changed = addMissingOrders(items);
+  if (changed.length) await db.putMany(changed);
+}
+// The other open reminders listed in the same section as r.
+const sectionOf = (r) => { const td = today(), k = bucket(r, td); return items.filter((x) => !x.doneAt && x.id !== r.id && bucket(x, td) === k); };
 async function purge() {
   for (const r of expiredDone(items, S.keep, Date.now())) await remove(r.id);
 }
@@ -109,7 +117,7 @@ function rowHtml(r) {
   return `<div class="row-wrap${r.doneAt ? ' done' : ''}" data-id="${esc(r.id)}">
 <div class="swipe-bg" aria-hidden="true"><span class="act-del">${I.trash}${esc(t('delete'))}</span><span class="act-done">${I.check}${esc(action)}</span></div>
 <div class="row"><button class="check${r.doneAt ? ' on' : ''}" aria-label="${esc(t(r.doneAt ? 'restore' : 'markDone'))}"><span>${r.doneAt ? I.check : ''}</span></button>
-<div class="body"><p class="title">${prioMarks(r.priority)}${highlight(r.text.trim() || t('voiceNote'))}</p><p class="meta">${meta.join('')}</p></div></div></div>`;
+<div class="body"><p class="title">${highlight(r.text.trim() || t('voiceNote'))}</p><p class="meta">${meta.join('')}</p></div>${r.priority ? tl(r.priority, `${t('priority')}: ${t(PRIO[r.priority])}`) : ''}</div></div>`;
 }
 
 const section = (title, cls, list) =>
@@ -166,7 +174,7 @@ async function toggleDone(id) {
   const prev = structuredClone(r);
   const nd = nextOccurrence(r.date, r.repeat, today());
   const next = nd && { ...prev, id: uuid(), date: nd, createdAt: Date.now() };
-  if (next) await save(next);
+  if (next) { next.order = placeOrder(sectionOf(next), next.priority || 0); await save(next); }
   await save({ ...r, doneAt: Date.now(), repeat: 'none' }); // the repeat lives on in `next`
   render();
   toast(t(next ? 'doneNext' : 'markedDone'), t('undo'), async () => {
@@ -182,18 +190,28 @@ async function confirmDelete(id) {
 }
 
 // Swipe: left = done/restore, right = delete (with confirmation).
+// Long-press: lift the reminder and drag it up or down within its day.
 const THRESH = 80;
-let drag = null;
+const LONG_PRESS = 350;
+let drag = null;   // touch that may become a swipe or a long-press
+let press = null;  // long-press timer
+let ro = null;     // reorder in progress
 let suppressClick = false;
+const quietClick = () => { suppressClick = true; setTimeout(() => (suppressClick = false), 60); };
 listEl.addEventListener('pointerdown', (e) => {
   const wrap = e.target.closest('.row-wrap');
-  if (wrap && e.button === 0) drag = { wrap, row: wrap.querySelector('.row'), x: e.clientX, y: e.clientY, dx: 0, locked: false };
+  if (!wrap || e.button !== 0 || ro) return;
+  drag = { wrap, row: wrap.querySelector('.row'), x: e.clientX, y: e.clientY, cy: e.clientY, dx: 0, locked: false };
+  if (tab === 'up' && !words().length) press = setTimeout(() => startReorder(e.pointerId), LONG_PRESS);
 });
 listEl.addEventListener('pointermove', (e) => {
+  if (ro) { ro.y = e.clientY; moveReorder(); return; }
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.cy = e.clientY;
   if (!drag.locked) {
     if (Math.hypot(dx, dy) < 10) return;
+    clearTimeout(press); // moved before the long-press: it's a scroll or a swipe
     if (Math.abs(dy) > Math.abs(dx)) { drag = null; return; } // vertical: let the list scroll
     drag.locked = true;
     drag.wrap.setPointerCapture(e.pointerId);
@@ -206,12 +224,13 @@ listEl.addEventListener('pointermove', (e) => {
   if (armed !== drag.wrap.classList.contains('armed')) { drag.wrap.classList.toggle('armed', armed); navigator.vibrate?.(8); }
 });
 const endDrag = () => {
+  clearTimeout(press);
+  if (ro) return dropReorder();
   if (!drag) return;
   const { wrap, row, dx, locked } = drag;
   drag = null;
   if (!locked) return;
-  suppressClick = true;
-  setTimeout(() => (suppressClick = false), 60);
+  quietClick();
   row.style.transition = 'transform .22s ease';
   if (dx < -THRESH) {
     row.style.transform = 'translateX(-110%)';
@@ -224,6 +243,79 @@ const endDrag = () => {
 };
 listEl.addEventListener('pointerup', endDrag);
 listEl.addEventListener('pointercancel', endDrag);
+listEl.addEventListener('contextmenu', (e) => e.preventDefault()); // long-press is ours, not the browser's menu
+listEl.addEventListener('touchmove', (e) => ro && e.cancelable && e.preventDefault(), { passive: false }); // the finger drags, the list doesn't scroll
+
+function startReorder(pointerId) {
+  if (!drag || drag.locked) return;
+  const { wrap, cy } = drag;
+  drag = null;
+  const card = wrap.parentElement;
+  const rows = [...card.querySelectorAll(':scope > .row-wrap')];
+  ro = { wrap, card, rows, from: rows.indexOf(wrap), y0: cy, y: cy, s0: listEl.scrollTop,
+    tops: rows.map((el) => el.offsetTop), hs: rows.map((el) => el.offsetHeight) };
+  ro.to = ro.from;
+  try { wrap.setPointerCapture(pointerId); } catch {}
+  card.insertAdjacentHTML('afterbegin', '<div class="slot" aria-hidden="true"></div>');
+  ro.slot = card.firstElementChild;
+  card.classList.add('reordering');
+  card.previousElementSibling?.classList.add('on');
+  listEl.classList.add('dragging');
+  wrap.classList.add('lifted');
+  navigator.vibrate?.(15);
+  moveReorder();
+  ro.raf = requestAnimationFrame(autoScroll);
+}
+
+// Where the lifted reminder would land if dropped now (its top inside the card).
+const slotTop = ({ tops, hs, from, to }) => (to > from ? tops[to] + hs[to] - hs[from] : tops[to]);
+
+function moveReorder() {
+  const { rows, tops, hs, from, wrap } = ro;
+  const h = hs[from];
+  const cardH = tops.at(-1) + hs.at(-1);
+  const dy = Math.min(Math.max(ro.y - ro.y0 + listEl.scrollTop - ro.s0, -tops[from]), cardH - tops[from] - h);
+  wrap.style.translate = `0 ${dy}px`;
+  // A neighbour swaps once the dragged card's leading edge passes its middle.
+  const top = tops[from] + dy;
+  const to = rows.reduce((n, el, j) => n + (j > from && top + h > tops[j] + hs[j] / 2) - (j < from && top < tops[j] + hs[j] / 2), from);
+  if (to !== ro.to) navigator.vibrate?.(5);
+  ro.to = to;
+  rows.forEach((el, j) => { // the others slide aside to open the gap
+    if (j === from) return;
+    const s = j < from && j >= to ? h : j > from && j - 1 < to ? -h : 0;
+    el.style.translate = s ? `0 ${s}px` : '';
+  });
+  ro.slot.style.cssText = `top:${slotTop(ro)}px;height:${h}px`;
+}
+
+// Near the top or bottom edge of the list: scroll, faster the closer the finger is.
+function autoScroll() {
+  if (!ro) return;
+  const r = listEl.getBoundingClientRect();
+  const edge = 72;
+  const v = ro.y < r.top + edge ? ro.y - r.top - edge : ro.y > r.bottom - edge ? ro.y - r.bottom + edge : 0;
+  if (v) { const s = listEl.scrollTop; listEl.scrollTop += v / 4; if (listEl.scrollTop !== s) moveReorder(); }
+  ro.raf = requestAnimationFrame(autoScroll);
+}
+
+async function dropReorder() {
+  const st = ro;
+  ro = null;
+  cancelAnimationFrame(st.raf);
+  quietClick();
+  const { wrap, rows, from, to, tops } = st;
+  wrap.classList.replace('lifted', 'dropping');
+  wrap.style.translate = `0 ${slotTop(st) - tops[from]}px`;
+  await new Promise((res) => setTimeout(res, 230));
+  if (to !== from) {
+    const others = rows.filter((el) => el !== wrap).map((el) => items.find((x) => x.id === el.dataset.id));
+    const r = items.find((x) => x.id === wrap.dataset.id);
+    try { await save({ ...r, order: between(others[to - 1]?.order, others[to]?.order) }); } catch { toast(t('saveFailed')); }
+  }
+  listEl.classList.remove('dragging');
+  render();
+}
 listEl.addEventListener('click', (e) => {
   if (e.target.closest('[data-act=backup]')) return exportBackup();
   const wrap = e.target.closest('.row-wrap');
@@ -282,6 +374,7 @@ function renderEditor() {
   const p = ed.priority || 0;
   $('#ed-prio-label').textContent = p ? t(PRIO[p]) : '';
   $('#ed-prio').className = `chip${p ? ` prio-chip p${p}` : ''}`;
+  $('#ed-prio .tl').dataset.p = p;
 }
 
 const bars = (id) => Array.from({ length: 32 }, (_, i) => `<i style="height:${6 + ((id.charCodeAt(i % id.length) * (i + 7)) % 20)}px"></i>`).join('');
@@ -302,7 +395,13 @@ async function closeEditor() {
     await stopRecording();
     stopPlayer();
     ed.text = edText.value;
-    if (ed.text.trim() || ed.audio.length) await save(ed);
+    if (ed.text.trim() || ed.audio.length) {
+      // New, re-prioritised or moved to another day: goes to the top of its priority band there.
+      const was = items.find((x) => x.id === ed.id);
+      const td = today();
+      if (!was || (was.priority || 0) !== (ed.priority || 0) || bucket(was, td) !== bucket(ed, td)) ed.order = placeOrder(sectionOf(ed), ed.priority || 0);
+      await save(ed);
+    }
     screens.editor.hidden = true;
     ed = null;
     return true;
@@ -328,9 +427,8 @@ $('#ed-repeat').onclick = async () => {
 };
 
 $('#ed-prio').onclick = async () => {
-  const flag = I.flag;
   const v = await sheet({ options: [3, 2, 1, 0].map((p) => ({
-    label: t(p ? PRIO[p] : 'noPriority'), value: String(p), icon: `<i class="prio-ic p${p}">${flag}</i>`, hint: (ed.priority || 0) === p ? '✓' : '' })) });
+    label: t(p ? PRIO[p] : 'noPriority'), value: String(p), icon: tl(p), hint: (ed.priority || 0) === p ? '✓' : '' })) });
   if (v !== null) { ed.priority = Number(v); renderEditor(); }
 };
 
@@ -534,6 +632,7 @@ async function importBackup(file) {
       id: r.id, text: r.text, date: r.date, time: /^\d{2}:\d{2}$/.test(r.time) ? r.time : null,
       repeat: ['daily', 'weekly', 'monthly'].includes(r.repeat) ? r.repeat : 'none',
       priority: [1, 2, 3].includes(r.priority) ? r.priority : 0,
+      ...(Number.isFinite(r.order) && { order: r.order }), // older backups have none: load() adds it
       createdAt: Number(r.createdAt) || Date.now(), doneAt: Number(r.doneAt) || null,
       audio: (r.audio || []).map((a) => ({ id: String(a.id), mime: String(a.mime), duration: Number(a.duration) || 0, data: fromB64(a.data) })),
     }));
@@ -541,7 +640,7 @@ async function importBackup(file) {
   const ok = await sheet({ title: t('import'), message: t('importConfirm', { n: list.length }), options: [{ label: t('importBtn'), value: true }] });
   if (!ok) return;
   await db.putMany(list);
-  items = await db.all();
+  await load();
   render();
   updateSettingsInfo();
   toast(t('imported', { n: list.length }));
@@ -600,7 +699,7 @@ if (vv) { vv.addEventListener('resize', fitViewport); vv.addEventListener('scrol
 
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = I[el.dataset.icon]));
 applyStatic();
-items = await db.all();
+await load();
 await purge();
 render();
 navigator.storage?.persist?.();

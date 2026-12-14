@@ -29,8 +29,35 @@ function step(iso, repeat) {
   return null;
 }
 
-// Within a day: by time, untimed ("any time") last; same time -> higher priority (0-3) first.
-export const sortKey = (r) => `${r.date}T${r.time || '99:99'}|${3 - (r.priority || 0)}|${r.createdAt}`;
+// Starting order for reminders saved before manual ordering: by day, higher priority first, then time.
+export const sortKey = (r) => `${r.date}|${3 - (r.priority || 0)}|${r.time || '99:99'}|${r.createdAt}`;
+
+// Manual order is a number per reminder; a moved one takes a value between its new neighbours.
+// shortcut: ~50 moves into the exact same gap exhaust float precision (ties fall back to sortKey); renumber if that ever shows.
+export function between(prev, next) {
+  if (prev == null && next == null) return 0;
+  if (prev == null) return next - 1;
+  if (next == null) return prev + 1;
+  return (prev + next) / 2;
+}
+
+const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0) || sortKey(a).localeCompare(sortKey(b));
+
+// Order for a reminder that just got priority p: top of its priority band in `section` (the other reminders shown with it).
+export function placeOrder(section, p) {
+  const sorted = [...section].sort(byOrder);
+  const i = sorted.findIndex((r) => (r.priority || 0) <= p);
+  const at = i < 0 ? sorted.length : i;
+  return between(sorted[at - 1]?.order, sorted[at]?.order);
+}
+
+// Gives reminders without an order one after all existing ones, keeping their old sorting. Returns the changed ones.
+export function addMissingOrders(list) {
+  const missing = list.filter((r) => typeof r.order !== 'number').sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  let last = Math.max(0, ...list.filter((r) => typeof r.order === 'number').map((r) => r.order));
+  for (const r of missing) r.order = ++last;
+  return missing;
+}
 
 export function bucket(r, today) {
   if (r.date < today) return 'overdue';
@@ -42,7 +69,9 @@ export function bucket(r, today) {
 // -> [{ key: 'overdue'|'today'|'tomorrow'|'YYYY-MM-DD', items: [...] }] in display order
 export function groupUpcoming(list, today) {
   const groups = new Map();
-  for (const r of [...list].sort((a, b) => sortKey(a).localeCompare(sortKey(b)))) {
+  // Sections by date (overdue, today, tomorrow, later days); manual order only inside a section.
+  const rank = (r) => { const k = bucket(r, today); return { overdue: '0', today: '1', tomorrow: '2' }[k] ?? `3${k}`; };
+  for (const r of [...list].sort((a, b) => rank(a).localeCompare(rank(b)) || byOrder(a, b))) {
     const k = bucket(r, today);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(r);

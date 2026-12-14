@@ -3,7 +3,7 @@
   --text: #111114; --muted: #5E5E66; --sep: #E5E5EA; --ring: #C7C7CC;
   --accent: #4F46E5; --accent-text: #4F46E5; --accent-soft: #EEF0FF; --accent-ink: #3730A3;
   --danger: #C4271B; --danger-bg: #D33427; --ok-bg: #1A7F45; --toast: #1C1C1E;
-  --p1: #2563EB; --p2: #B25E00; --p3: #D12C1F;
+  --p1: #1FA347; --p2: #F0A000; --p3: #E5352B; --lift: #FFFFFF;
   color-scheme: light;
 }
 /* Dark palette twice: once for "System" when the phone is dark, once for an explicit "Dark" choice. */
@@ -13,7 +13,7 @@
     --text: #F2F2F7; --muted: #A1A1A8; --sep: #2C2C2E; --ring: #636366;
     --accent: #5B54F0; --accent-text: #A5A0FF; --accent-soft: #2A2850; --accent-ink: #C9C6FF;
     --danger: #FF7A6E; --danger-bg: #D93A2E; --ok-bg: #1A7F45; --toast: #2C2C2E;
-    --p1: #7AA7FF; --p2: #FFB347; --p3: #FF6B5E;
+    --p1: #32D74B; --p2: #FFC93C; --p3: #FF5A4F; --lift: #2C2C2E;
     color-scheme: dark;
   }
 }
@@ -22,7 +22,7 @@
   --text: #F2F2F7; --muted: #A1A1A8; --sep: #2C2C2E; --ring: #636366;
   --accent: #5B54F0; --accent-text: #A5A0FF; --accent-soft: #2A2850; --accent-ink: #C9C6FF;
   --danger: #FF7A6E; --danger-bg: #D93A2E; --ok-bg: #1A7F45; --toast: #2C2C2E;
-    --p1: #7AA7FF; --p2: #FFB347; --p3: #FF6B5E;
+  --p1: #32D74B; --p2: #FFC93C; --p3: #FF5A4F; --lift: #2C2C2E;
   color-scheme: dark;
 }
 
@@ -48,6 +48,12 @@ input, textarea { caret-color: var(--accent-text); }
 @keyframes rise { from { transform: translateY(100%); } }
 @keyframes slide { from { transform: translateX(100%); } }
 
+/* Only the reminders scroll; date, title, search and tabs stay put. */
+#list { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+#list > * { flex: none; }
+#items { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 -16px;
+  padding: 18px 16px calc(env(safe-area-inset-bottom) + 112px); }
+
 /* List */
 .top, .bar { display: flex; align-items: center; justify-content: space-between; }
 .eyebrow { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: .03em; text-transform: uppercase; }
@@ -62,7 +68,7 @@ h1 { margin: 2px 0 14px; font-size: 34px; font-weight: 800; letter-spacing: -.02
 .searchbar .clear { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
 .cancel-search { display: none; height: 42px; color: var(--accent-text); font-size: 16px; font-weight: 500; }
 .searchrow:focus-within .cancel-search, .searching .cancel-search { display: block; }
-.tabs { position: relative; display: flex; margin: 0 0 18px; border-bottom: 1px solid var(--sep); }
+.tabs { position: relative; display: flex; margin: 0; border-bottom: 1px solid var(--sep); }
 .tabs button { flex: 1; height: 46px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--muted); transition: color .2s; }
 .tabs button[aria-selected=true] { color: var(--text); }
 .count { min-width: 22px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--fill); color: var(--muted); font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; transition: background .2s, color .2s; }
@@ -75,17 +81,24 @@ h1 { margin: 2px 0 14px; font-size: 34px; font-weight: 800; letter-spacing: -.02
 .results { margin: 6px 4px 14px; font-size: 13px; font-weight: 600; color: var(--muted); }
 mark { background: color-mix(in srgb, var(--accent-text) 24%, transparent); color: inherit; border-radius: 4px; padding: 0 1px; }
 .p0 { --pc: var(--muted); } .p1 { --pc: var(--p1); } .p2 { --pc: var(--p2); } .p3 { --pc: var(--p3); }
-.prio { color: var(--pc); font-weight: 800; letter-spacing: .04em; margin-right: 6px; }
-.chip.prio-chip { background: color-mix(in srgb, var(--pc) 16%, var(--chip)); color: var(--pc); }
+.chip.prio-chip { background: color-mix(in srgb, var(--pc) 16%, var(--chip)); color: color-mix(in srgb, var(--pc) 70%, var(--text)); }
 #ed-prio-label:empty { display: none; }
-.prio-ic { display: flex; color: var(--pc); }
-.prio-ic svg { width: 18px; height: 18px; }
+/* Traffic light: the lit lamp is the priority. */
+.tl { flex: none; align-self: center; display: inline-flex; flex-direction: column; gap: 3px; padding: 4px 3px; border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 8%, transparent); }
+.tl i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); opacity: .18; transition: opacity .2s, box-shadow .2s; }
+.tl i:nth-child(1) { --c: var(--p3); } .tl i:nth-child(2) { --c: var(--p2); } .tl i:nth-child(3) { --c: var(--p1); }
+.tl[data-p="3"] i:nth-child(1), .tl[data-p="2"] i:nth-child(2), .tl[data-p="1"] i:nth-child(3) { opacity: 1; box-shadow: 0 0 6px var(--c); }
+.row .tl { margin-left: 8px; }
+.done .tl { opacity: .45; }
+.chip .tl { gap: 2px; padding: 3px 2px; border-radius: 6px; }
+.chip .tl i { width: 5px; height: 5px; }
 .seg { display: flex; background: var(--fill); border-radius: 12px; padding: 3px; margin-bottom: 20px; }
 .seg button { flex: 1; min-height: 34px; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--muted); }
 .seg button[aria-pressed=true] { background: var(--seg-on); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
 .group-title { margin: 0 4px 8px; font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .group-title.overdue { color: var(--danger); }
-.card { background: var(--card); border-radius: 18px; overflow: hidden; margin-bottom: 20px; }
+.card { position: relative; background: var(--card); border-radius: 18px; overflow: hidden; margin-bottom: 20px; transition: opacity .2s; }
 .empty { text-align: center; color: var(--muted); margin: 60px 24px; font-size: 15px; }
 .hint { margin: 0 4px 10px; color: var(--muted); font-size: 13px; }
 
@@ -98,7 +111,22 @@ mark { background: color-mix(in srgb, var(--accent-text) 24%, transparent); colo
 [data-dir=left] .act-del, [data-dir=right] .act-done { display: none; }
 .act-done, .act-del { display: flex; flex-direction: column; align-items: center; gap: 2px; transition: transform .15s; }
 .armed .act-done, .armed .act-del { transform: scale(1.15); }
-.row { position: relative; display: flex; gap: 6px; padding: 6px 16px 6px 4px; align-items: flex-start; background: var(--card); }
+.row { position: relative; display: flex; gap: 6px; padding: 6px 16px 6px 4px; align-items: flex-start; }
+.row-wrap[data-dir] .row { background: var(--card); } /* covers the swipe colour; otherwise the card shows through */
+
+/* Reordering: the lifted reminder floats, the others slide aside, a dashed slot shows where it lands. */
+.card.reordering { overflow: visible; }
+.reordering .row-wrap { transition: translate .22s cubic-bezier(.2, .9, .3, 1); }
+.row-wrap.lifted, .row-wrap.dropping { z-index: 5; background: var(--lift); border-radius: 16px; }
+.row-wrap.lifted { scale: 1.035; box-shadow: 0 16px 36px rgba(0, 0, 0, .22), 0 3px 8px rgba(0, 0, 0, .1); transition: scale .2s cubic-bezier(.2, .9, .3, 1), box-shadow .2s; }
+.row-wrap.dropping { transition: translate .22s cubic-bezier(.2, .9, .3, 1), scale .22s, box-shadow .22s; }
+.lifted::before, .dropping::before, .lifted + .row-wrap::before, .dropping + .row-wrap::before { display: none; }
+.slot { position: absolute; left: 6px; right: 6px; border-radius: 14px; pointer-events: none; transition: top .22s cubic-bezier(.2, .9, .3, 1);
+  background: color-mix(in srgb, var(--accent-text) 8%, transparent); border: 1.5px dashed color-mix(in srgb, var(--accent-text) 45%, transparent); }
+.dragging .card:not(.reordering), .dragging .group-title:not(.on), .dragging .nudge { opacity: .35; }
+.group-title { transition: opacity .2s; }
+.fabs { transition: opacity .2s; }
+#items.dragging ~ .fabs { opacity: 0; pointer-events: none; }
 .check { width: 44px; height: 44px; flex: none; display: flex; align-items: center; justify-content: center; }
 .check span { width: 22px; height: 22px; border-radius: 11px; border: 2px solid var(--ring); display: flex; align-items: center; justify-content: center; color: #fff; }
 .check span svg { width: 14px; height: 14px; }
